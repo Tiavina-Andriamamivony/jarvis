@@ -1,0 +1,105 @@
+# Plan de développement
+
+Une phase = un incrément vérifiable, testé et démontrable seul. Chaque phase se
+termine par une commande que vous pouvez lancer pour juger le résultat vous-même.
+Rien de spéculatif : aucune abstraction n'est écrite avant la phase qui l'utilise.
+
+Attente de validation à la fin de chaque phase.
+
+## Phase 0 — Conception ✅
+
+ADR 0001–0007, matrice de capacités mesurée, schéma, arborescence, ce plan.
+
+## Phase 1 — Socle : config, event bus, détection
+
+Le squelette et la partie la moins risquée, mais celle dont tout dépend.
+
+- `pyproject.toml`, outillage (`uv`, `ruff`, `mypy`, `pytest-asyncio`).
+- `core/config.py` — pydantic + TOML, précédence, secrets hors fichier.
+- `core/events.py` — événements typés, bus, files bornées, isolation des erreurs.
+- `providers/registry.py` — détection par `shutil.which`, descripteurs, tiers.
+- `cli/` — `jarvis providers`, `jarvis config`, `jarvis doctor`.
+
+Tests : précédence de configuration, isolation d'un abonné lent, isolation d'une
+exception d'abonné, détection avec un `PATH` factice.
+
+**Démonstration** : `jarvis providers` liste vos cinq providers avec leur tier et
+leurs capacités. `jarvis doctor` vérifie audio, clés API, binaires.
+
+## Phase 2 — Providers, sans voix ni TUI
+
+La partie la plus risquée, faite tôt et validée en isolation.
+
+- `core/executor.py` — subprocess asyncio, lecture de flux, arrêt propre.
+- `providers/base.py` — protocole `Provider`, `ProviderCapabilities`.
+- `providers/acp/` — tier A : handshake, `session/new`, `session/prompt`,
+  `session/update`, `session/cancel`, callbacks `fs/*`.
+- `providers/claude/`, `providers/codex/` — tier B, avec la différence de cycle de
+  vie assumée (stdin maintenu vs un process par tour + `thread_id`).
+
+Tests : fixtures JSONL/JSON-RPC enregistrées depuis les vrais binaires → aucun
+réseau en CI. Test d'intégration marqué, exécuté à la demande contre les binaires
+réels.
+
+**Démonstration** : `jarvis send --provider gemini "..."` streame la réponse en
+texte brut. Validé sur les quatre providers pilotables.
+
+## Phase 3 — Vocal
+
+- `voice/capture.py`, `voice/vad.py` — 20 ms, `webrtcvad`, machine à états.
+- `voice/stt.py` — WebSocket Scribe v2 Realtime, commit manuel, partiels.
+- `voice/tts.py` — TTS streaming, découpage par phrases, coupure sur barge-in.
+- Reconnexion à backoff, dégradation propre sans clé API.
+
+Tests : machine à états VAD sur des blocs PCM synthétiques (silence, parole,
+parole hachée) sans matériel ; protocoles STT/TTS contre un faux serveur
+WebSocket.
+
+**Démonstration** : `jarvis listen` affiche le vumètre et les transcripts en
+console. `jarvis say "..."` vocalise. Vérifiable au casque.
+
+## Phase 4 — TUI
+
+- `ui/tui.py` — split vertical, thème `iron` en `.tcss`.
+- `ui/widgets/` — état micro, vumètre, transcript, sortie provider, tool calls,
+  diff, permissions.
+- Raccourcis, dont la vérification des collisions de terminal annoncées en
+  ADR-0004 (`Ctrl+M`/`Enter`, `Ctrl+S`/XOFF) sur CachyOS.
+- Conversion ANSI → Rich pour la sortie tier C.
+
+Tests : pilote de test Textual, sans TTY réel.
+
+**Démonstration** : `jarvis` — expérience complète, parole → agent → voix.
+
+## Phase 5 — Frontière de confiance et tier C
+
+Volontairement après une TUI fonctionnelle : ces éléments ont besoin d'un endroit
+où s'afficher.
+
+- Panneau de permissions ACP, mot de confirmation distinct pour le destructif.
+- Fenêtre d'annulation avant envoi, indicateur de mode auto-approbation.
+- Pause du TTS quand le micro est armé (mode haut-parleurs).
+- `providers/bonsai/` — PTY, avertissement de téléversement relayé, étiquette
+  « dégradé ».
+
+**Démonstration** : une demande destructrice exige une confirmation explicite ;
+Bonsai n'est jamais lancé sans que son avertissement soit vu.
+
+## Phase 6 — Plugins et distribution
+
+- Chargeur `importlib`, contrat `setup(bus, config)`, opt-in explicite.
+- Un plugin de référence (`git.py`) pour valider le contrat de bout en bout.
+- README, `--help` soigné, `PKGBUILD` Arch, publication PyPI, CI.
+
+**Démonstration** : `uv tool install jarvis` sur une machine propre.
+
+## Ordre et justification
+
+Le risque est traité en premier (providers en phase 2, avant tout habillage) et
+l'agrément en dernier. Chaque phase produit un binaire utilisable : même après la
+phase 2, `jarvis send` a une valeur propre.
+
+## Hors périmètre v1
+
+Windows (PTY et audio divergent trop), STT/TTS locaux (les interfaces le
+permettent, la v1 ne le livre pas), multi-provider simultané, sessions distantes.
