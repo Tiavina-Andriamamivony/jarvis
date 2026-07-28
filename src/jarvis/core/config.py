@@ -1,0 +1,244 @@
+"""Configuration: defaults < file < environment < CLI flags.
+
+Reads ``~/.config/jarvis/config.toml`` with stdlib ``tomllib`` and validates it
+with pydantic. A missing file is normal, not an error: every setting has a
+working default. See docs/adr/0006-config-and-plugins.md.
+
+No secrets live in this file. API keys come from the environment or the system
+keyring, because config.toml ends up in version-controlled dotfiles.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+APP_NAME = "jarvis"
+ENV_PREFIX = "JARVIS_"
+
+
+class ConfigError(Exception):
+    """Raised when a config file exists but cannot be used."""
+
+
+def config_dir() -> Path:
+    """XDG-compliant config directory, honouring ``$XDG_CONFIG_HOME``."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(base) if base else Path.home() / ".config"
+    return root / APP_NAME
+
+
+def config_path() -> Path:
+    return config_dir() / "config.toml"
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class VadConfig(_Base):
+    """Voice activity detection. Local by design -- see ADR-0003."""
+
+    enabled: bool = True
+    aggressiveness: int = Field(default=2, ge=0, le=3)
+    frame_ms: Literal[10, 20, 30] = 20
+    # Silence before an utterance is considered finished and sent. Below ~400ms
+    # normal speech pauses cut sentences in half.
+    silence_ms: int = Field(default=700, ge=200, le=5000)
+    # Speech shorter than this is treated as a cough or a door, not a prompt.
+    min_speech_ms: int = Field(default=250, ge=0, le=5000)
+
+
+class AudioConfig(_Base):
+    sample_rate: int = Field(default=16_000, ge=8_000, le=48_000)
+    input_device: str | int | None = None
+    output_device: str | int | None = None
+
+
+class SttConfig(_Base):
+    enabled: bool = True
+    model: str = "scribe_v2_realtime"
+    language: str | None = None  # None lets ElevenLabs auto-detect
+
+
+class TtsConfig(_Base):
+    enabled: bool = True
+    voice: str = "Rachel"
+    model: str = "eleven_flash_v2_5"
+    # Pause playback while the mic is armed, to stop speakers feeding the mic
+    # and to avoid transcribing our own voice (ADR-0007).
+    duck_while_listening: bool = True
+
+
+class ProviderConfig(_Base):
+    """Per-provider overrides, keyed by provider id in ``[providers.<id>]``."""
+
+    args: tuple[str, ...] = ()
+    env: dict[str, str] = Field(default_factory=dict)
+    command: str | None = None
+
+
+class UiConfig(_Base):
+    theme: str = "iron"
+    show_transcript: bool = True
+    # Grace period to catch a misheard sentence before it reaches the agent.
+    confirm_timeout_ms: int = Field(default=0, ge=0, le=10_000)
+
+
+class PluginsConfig(_Base):
+    """Plugins are opt-in: nothing loads unless named here (ADR-0006)."""
+
+    enabled: tuple[str, ...] = ()
+
+
+class Config(_Base):
+    provider: str | None = None
+    stt: SttConfig = SttConfig()
+    tts: TtsConfig = TtsConfig()
+    vad: VadConfig = VadConfig()
+    audio: AudioConfig = AudioConfig()
+    ui: UiConfig = UiConfig()
+    plugins: PluginsConfig = PluginsConfig()
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+
+    def for_provider(self, provider_id: str) -> ProviderConfig:
+        return self.providers.get(provider_id, ProviderConfig())
+
+
+# --------------------------------------------------------------------------- #
+# Loading
+# --------------------------------------------------------------------------- #
+
+# Flat keys are accepted at top level for the ergonomics the spec asked for
+# (`tts=true`, `voice="Rachel"`), then routed into their sections.
+_FLAT_ALIASES: dict[str, tuple[str, str]] = {
+    "tts": ("tts", "enabled"),
+    "stt": ("stt", "enabled"),
+    "vad": ("vad", "enabled"),
+    "voice": ("tts", "voice"),
+    "theme": ("ui", "theme"),
+}
+
+_ENV_ALIASES: dict[str, tuple[str, ...]] = {
+    "PROVIDER": ("provider",),
+    "TTS": ("tts", "enabled"),
+    "STT": ("stt", "enabled"),
+    "VAD": ("vad", "enabled"),
+    "VOICE": ("tts", "voice"),
+    "THEME": ("ui", "theme"),
+}
+
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+
+def _coerce(raw: str) -> str | bool | int:
+    low = raw.strip().lower()
+    if low in _TRUE:
+        return True
+    if low in _FALSE:
+        return False
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+def _normalise_flat(data: dict[str, Any]) -> dict[str, Any]:
+    """Move flat top-level keys into their sections, without clobbering them."""
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        target = _FLAT_ALIASES.get(key)
+        if target is None or isinstance(value, dict):
+            out[key] = value
+            continue
+        section, field = target
+        existing = out.get(section)
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        merged.setdefault(field, value)
+        out[section] = merged
+    # An explicit section always wins over its flat alias.
+    for key, value in data.items():
+        if isinstance(value, dict) and key in out:
+            merged = dict(out[key]) if isinstance(out[key], dict) else {}
+            merged.update(value)
+            out[key] = merged
+    return out
+
+
+def _set_path(data: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
+    cursor = data
+    for part in path[:-1]:
+        nxt = cursor.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cursor[part] = nxt
+        cursor = nxt
+    cursor[path[-1]] = value
+
+
+def _from_env(env: Mapping[str, str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, raw in env.items():
+        if not name.startswith(ENV_PREFIX):
+            continue
+        key = name[len(ENV_PREFIX) :].upper()
+        path = _ENV_ALIASES.get(key)
+        if path is None:
+            continue
+        _set_path(out, path, _coerce(raw))
+    return out
+
+
+def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in overlay.items():
+        current = out.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            out[key] = _deep_merge(current, value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_config(
+    path: Path | None = None,
+    *,
+    overrides: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Config:
+    """Build a :class:`Config` applying defaults < file < env < overrides.
+
+    Args:
+        path: config file; defaults to :func:`config_path`. Absent is fine.
+        overrides: highest-precedence values, normally from CLI flags.
+        env: environment mapping; defaults to ``os.environ``.
+
+    Raises:
+        ConfigError: the file exists but is invalid TOML or fails validation.
+    """
+    target = path or config_path()
+    data: dict[str, Any] = {}
+
+    if target.is_file():
+        try:
+            data = tomllib.loads(target.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{target}: invalid TOML: {exc}") from exc
+        except OSError as exc:
+            raise ConfigError(f"{target}: cannot read: {exc}") from exc
+        data = _normalise_flat(data)
+
+    data = _deep_merge(data, _from_env(os.environ if env is None else env))
+    if overrides:
+        data = _deep_merge(data, {k: v for k, v in overrides.items() if v is not None})
+
+    try:
+        return Config.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigError(f"{target}: {exc}") from exc
