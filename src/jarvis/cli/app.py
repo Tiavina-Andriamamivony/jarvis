@@ -16,6 +16,7 @@ from typing import Annotated
 import typer
 
 from jarvis import __version__
+from jarvis.cli import select
 from jarvis.core.config import ConfigError, config_path, load_config
 from jarvis.providers.registry import SPECS, Tier, detect
 
@@ -80,6 +81,51 @@ def providers_cmd(
     missing = [s for s in SPECS if s.id not in {f.id for f in found}]
     if missing and verbose:
         typer.echo("\nNot found: " + ", ".join(s.name for s in missing))
+
+
+@app.command("start")
+def start_cmd(
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", "-p", help="Skip the menu and use this provider id."),
+    ] = None,
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+) -> None:
+    """Choose a provider for the current directory.
+
+    Selection works today; launching the session arrives with the provider
+    adapters in phase 2 (see docs/ROADMAP.md).
+    """
+    cfg = _load(config_file)
+    commands = {pid: pc.command for pid, pc in cfg.providers.items()}  # type: ignore[attr-defined]
+    found = detect(commands=commands)
+
+    if not found:
+        typer.secho("No providers detected.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        choice = select.prompt(found, requested=provider or cfg.provider)  # type: ignore[attr-defined]
+    except select.SelectionError as exc:
+        typer.secho(f"{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    spec = choice.provider.spec
+    typer.secho(f"\n{spec.name}", bold=True, nl=False)
+    typer.secho(f"  tier {spec.tier.value} ({spec.tier.label})", fg=typer.colors.BRIGHT_BLACK)
+    typer.echo(f"  {choice.provider.path}")
+    typer.echo(f"  cwd: {Path.cwd()}")
+    typer.echo(f"  would run: {' '.join([choice.provider.path.name, *spec.args])}")
+    typer.echo(f"  capabilities: {spec.capabilities.summary()}")
+
+    typer.secho(
+        "\nSession not implemented yet: provider adapters land in phase 2.",
+        fg=typer.colors.YELLOW,
+    )
+    typer.echo("Persist this choice with:")
+    typer.echo(f'  provider = "{spec.id}"   in {config_path()}')
 
 
 @app.command("config")
@@ -181,11 +227,8 @@ def root(
         raise typer.Exit()
     if ctx.invoked_subcommand is not None:
         return
-    typer.secho("jarvis " + __version__, bold=True)
-    typer.echo("\nInteractive session lands in phase 4. Available now:\n")
-    typer.echo("  jarvis providers    list detected agents and capabilities")
-    typer.echo("  jarvis doctor       check audio, credentials and binaries")
-    typer.echo("  jarvis config       show effective configuration")
+    # `jarvis` with no arguments behaves like `jarvis start`, per the spec.
+    ctx.invoke(start_cmd)
 
 
 def main() -> None:
