@@ -10,7 +10,7 @@ Attente de validation à la fin de chaque phase.
 
 ADR 0001–0007, matrice de capacités mesurée, schéma, arborescence, ce plan.
 
-## Phase 1 — Socle : config, event bus, détection
+## Phase 1 — Socle : config, event bus, détection ✅
 
 Le squelette et la partie la moins risquée, mais celle dont tout dépend.
 
@@ -26,7 +26,7 @@ exception d'abonné, détection avec un `PATH` factice.
 **Démonstration** : `jarvis providers` liste vos cinq providers avec leur tier et
 leurs capacités. `jarvis doctor` vérifie audio, clés API, binaires.
 
-## Phase 2 — Providers, sans voix ni TUI
+## Phase 2 — Providers, sans voix ni TUI ✅
 
 La partie la plus risquée, faite tôt et validée en isolation.
 
@@ -41,8 +41,19 @@ Tests : fixtures JSONL/JSON-RPC enregistrées depuis les vrais binaires → aucu
 réseau en CI. Test d'intégration marqué, exécuté à la demande contre les binaires
 réels.
 
-**Démonstration** : `jarvis send --provider gemini "..."` streame la réponse en
-texte brut. Validé sur les quatre providers pilotables.
+**Démonstration** : `jarvis send --provider opencode "..."` streame la réponse en
+texte brut.
+
+Résultat mesuré sur la machine de référence : OpenCode (tier A) et Claude Code
+(tier B) répondent de bout en bout. Gemini CLI et Codex CLI sont pilotés
+correctement mais refusés en amont par leur compte — Gemini renvoie « This client
+is no longer supported », Codex « The 'gpt-5.3-codex' model is not supported when
+using Codex with a ChatGPT account ». Les deux messages sont affichés tels quels,
+et les tests d'intégration les traitent comme un `skip`, pas comme un échec.
+
+Le test d'intégration tier B a payé son écriture immédiatement : `codex exec`
+attend l'EOF de stdin avant de démarrer son tour, ce qui figeait chaque tour réel
+alors que toute la suite sur agents factices restait verte.
 
 ## Phase 3 — Vocal
 

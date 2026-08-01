@@ -1,12 +1,15 @@
 """Command-line entry point.
 
 This layer holds no business logic: it parses arguments, loads config, asks the
-registry what is installed, and prints. Phase 1 ships the read-only commands
-(`providers`, `config`, `doctor`); `start` arrives with the session manager.
+registry what is installed, and prints. ``send`` is the exception only in that it
+drives one turn, and even there the printing is all it owns -- the adapter does
+the rest.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import shutil
 import sys
@@ -18,7 +21,16 @@ import typer
 from jarvis import __version__
 from jarvis.cli import select
 from jarvis.core.config import ConfigError, config_path, load_config
-from jarvis.providers.registry import SPECS, Tier, detect
+from jarvis.core.events import (
+    CommandSent,
+    PermissionRequest,
+    ProviderError,
+    ProviderOutput,
+    ProviderState,
+    ToolCall,
+)
+from jarvis.providers.base import ProviderFailure, State
+from jarvis.providers.registry import SPECS, DetectedProvider, Tier, detect
 
 app = typer.Typer(
     name="jarvis",
@@ -95,8 +107,8 @@ def start_cmd(
 ) -> None:
     """Choose a provider for the current directory.
 
-    Selection works today; launching the session arrives with the provider
-    adapters in phase 2 (see docs/ROADMAP.md).
+    Selection works today; the interactive session arrives with the TUI in phase 4
+    (see docs/ROADMAP.md). Use ``jarvis send`` to drive a provider now.
     """
     cfg = _load(config_file)
     commands = {pid: pc.command for pid, pc in cfg.providers.items()}  # type: ignore[attr-defined]
@@ -121,11 +133,112 @@ def start_cmd(
     typer.echo(f"  capabilities: {spec.capabilities.summary()}")
 
     typer.secho(
-        "\nSession not implemented yet: provider adapters land in phase 2.",
+        "\nInteractive session lands with the TUI in phase 4. "
+        f'Meanwhile: jarvis send -p {spec.id} "..."',
         fg=typer.colors.YELLOW,
     )
     typer.echo("Persist this choice with:")
     typer.echo(f'  provider = "{spec.id}"   in {config_path()}')
+
+
+@app.command("send")
+def send_cmd(
+    prompt: Annotated[str, typer.Argument(help="Prompt to send to the provider.")],
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", "-p", help="Provider id; defaults to config."),
+    ] = None,
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+    thoughts: Annotated[
+        bool, typer.Option("--thoughts", help="Also print the agent's reasoning.")
+    ] = False,
+) -> None:
+    """Send one prompt and stream the answer as plain text.
+
+    The phase 2 demonstration: no voice, no TUI, so a provider adapter can be
+    judged on its own. Exits non-zero if the provider reports an error.
+    """
+    cfg = _load(config_file)
+    commands = {pid: pc.command for pid, pc in cfg.providers.items()}  # type: ignore[attr-defined]
+    found = detect(commands=commands)
+    if not found:
+        typer.secho("No providers detected.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        choice = select.resolve(found, requested=provider or cfg.provider)  # type: ignore[attr-defined]
+    except select.SelectionError as exc:
+        typer.secho(f"{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    failed = asyncio.run(_send(choice.provider, prompt, thoughts=thoughts))
+    if failed:
+        raise typer.Exit(code=1)
+
+
+async def _send(detected: DetectedProvider, prompt: str, *, thoughts: bool) -> bool:
+    """Run one turn against ``detected``. Returns True if an error was reported.
+
+    The turn ends when the provider goes back to READY, not when its process
+    exits: a tier A or Claude Code session stays alive for the next prompt, so
+    waiting for exit would hang forever.
+    """
+    from jarvis.providers import factory
+
+    prov = factory.build(detected, cwd=Path.cwd())
+    failed = False
+
+    try:
+        await prov.start()
+    except ProviderFailure as exc:
+        typer.secho(f"{detected.name}: {exc}", fg=typer.colors.RED, err=True)
+        return True
+
+    async def read() -> None:
+        nonlocal failed
+        # start() already queued a READY of its own, so the turn only counts as
+        # begun once its CommandSent shows up; otherwise we would stop reading
+        # before the agent has said anything.
+        started = False
+        async for event in prov.stream():
+            if isinstance(event, CommandSent):
+                started = True
+            elif isinstance(event, ProviderOutput):
+                if event.channel == "assistant":
+                    typer.echo(event.text, nl=False)
+                elif event.channel == "thought" and thoughts:
+                    typer.secho(event.text, fg=typer.colors.BRIGHT_BLACK, nl=False)
+            elif isinstance(event, ToolCall):
+                typer.secho(f"\n· {event.tool} ({event.status})", fg=typer.colors.CYAN)
+            elif isinstance(event, PermissionRequest):
+                # ADR-0007: never auto-approve. The adapter declines; say so.
+                typer.secho(f"\n! declined: {event.description}", fg=typer.colors.YELLOW)
+            elif isinstance(event, ProviderError):
+                failed = True
+                typer.secho(f"\n{event.message}", fg=typer.colors.RED, err=True)
+            elif isinstance(event, ProviderState) and started and event.state == State.READY:
+                return  # turn over
+
+    reader = asyncio.create_task(read())
+    try:
+        await prov.send_prompt(prompt)
+        await reader
+    except ProviderFailure as exc:
+        typer.secho(f"\n{exc}", fg=typer.colors.RED, err=True)
+        failed = True
+    except KeyboardInterrupt:
+        await prov.cancel()
+        failed = True
+    finally:
+        reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader
+        await prov.stop()
+
+    typer.echo()
+    return failed
 
 
 @app.command("config")
