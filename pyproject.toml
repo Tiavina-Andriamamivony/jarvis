@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Universal voice layer for the AI coding agents already installed on your machine"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
+authors = [{ name = "ANDRIAMAMIVONY Tiavintsoa Ulrich" }]
 keywords = ["voice", "tui", "ai-agents", "acp", "speech-to-text"]
 
 # Phase 1 needs a CLI and validated config, nothing more. Voice and TUI
