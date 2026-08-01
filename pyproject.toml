@@ -45,6 +45,7 @@ packages = ["src/jarvis"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not integration'"
 asyncio_mode = "auto"
 markers = [
     "integration: hits real provider binaries; excluded from CI by default",
