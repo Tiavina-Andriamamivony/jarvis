@@ -241,6 +241,97 @@ async def _send(detected: DetectedProvider, prompt: str, *, thoughts: bool) -> b
     return failed
 
 
+@app.command("listen")
+def listen_cmd(
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+    seconds: Annotated[
+        float, typer.Option("--seconds", "-s", help="Stop after N seconds. 0 = until Ctrl+C.")
+    ] = 0,
+) -> None:
+    """Show the vu-meter and live transcripts. The phase 3 demonstration.
+
+    No provider is involved: this proves the microphone, the VAD gate and the
+    transcription stream on their own, with a headset.
+    """
+    cfg = _load(config_file)
+    asyncio.run(_listen(cfg, seconds))
+
+
+async def _listen(cfg: object, seconds: float) -> None:
+    from jarvis.core.events import AudioLevel, Event, EventBus, VoiceStart, VoiceText
+    from jarvis.voice.session import AudioUnavailable, SttError, VoiceSession
+
+    bus = EventBus()
+
+    async def show(event: Event) -> None:
+        if isinstance(event, AudioLevel):
+            # Redrawn in place: a scrolling vu-meter is unreadable.
+            filled = min(24, int(event.rms * 120))
+            bar = "█" * filled + "·" * (24 - filled)
+            typer.echo(f"\r  {bar} ", nl=False)
+        elif isinstance(event, VoiceStart):
+            typer.secho("\r  listening…" + " " * 20, fg=typer.colors.CYAN, nl=False)
+        elif isinstance(event, VoiceText):
+            if event.is_final:
+                typer.secho(f"\r  » {event.text}" + " " * 20, fg=typer.colors.GREEN)
+            else:
+                typer.secho(
+                    f"\r  · {event.text}" + " " * 20, fg=typer.colors.BRIGHT_BLACK, nl=False
+                )
+
+    bus.subscribe(handler=show, name="listen")
+    await bus.start()
+
+    voice = VoiceSession(cfg, bus)  # type: ignore[arg-type]
+    try:
+        await voice.start()
+    except (AudioUnavailable, SttError) as exc:
+        typer.secho(f"{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.secho("Speak. Silence sends. Ctrl+C to stop.\n", fg=typer.colors.BRIGHT_BLACK)
+    try:
+        if seconds > 0:
+            await asyncio.sleep(seconds)
+        else:
+            await asyncio.Event().wait()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await voice.stop()
+        await bus.aclose(drain=False)
+        typer.echo()
+
+
+@app.command("say")
+def say_cmd(
+    text: Annotated[str, typer.Argument(help="Text to speak.")],
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+) -> None:
+    """Speak a line through ElevenLabs. Checks the output half of the pipeline."""
+    cfg = _load(config_file)
+    asyncio.run(_say(cfg, text))
+
+
+async def _say(cfg: object, text: str) -> None:
+    from jarvis.voice.tts import ElevenTts, TtsError
+
+    tts = ElevenTts(voice=cfg.tts.voice, model=cfg.tts.model)  # type: ignore[attr-defined]
+    try:
+        await tts.speak(text)
+        # speak() returns as soon as synthesis is under way, so wait it out.
+        await tts.wait()
+    except TtsError as exc:
+        typer.secho(f"{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        await tts.close()
+
+
 @app.command("config")
 def config_cmd(
     config_file: Annotated[
@@ -293,7 +384,7 @@ def doctor_cmd(
     typer.secho("\nAudio", bold=True)
     check("libportaudio", _has_portaudio(), "required for mic capture and playback")
     try:
-        import sounddevice  # type: ignore[import-not-found]  # noqa: F401
+        import sounddevice  # noqa: F401
 
         check("sounddevice", True, "installed")
     except Exception as exc:  # pragma: no cover - depends on the environment

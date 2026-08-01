@@ -1,0 +1,208 @@
+"""Voice activity detection: the local gate in front of the network.
+
+A state machine over fixed-size PCM frames. It decides one thing -- when an
+utterance has ended -- and that decision is the only thing that sends a prompt to
+an agent. No button, no Enter key (ADR-0003).
+
+The gate is local rather than delegated to ElevenLabs' server-side VAD because a
+round trip cannot feed a vu-meter, cannot cut barge-in playback instantly, and
+would mean uploading a room's silence all day.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+
+class VoiceState(StrEnum):
+    """Where the speaker is in an utterance."""
+
+    SILENCE = "silence"
+    SPEECH = "speech"
+    TRAILING = "trailing"  # speech stopped, waiting to see if it resumes
+
+
+class VadEvent(StrEnum):
+    """What the state machine wants the rest of the system to do."""
+
+    STARTED = "started"  # speech began: arm the UI, cut any TTS playback
+    COMMIT = "commit"  # utterance finished: send it
+    DISCARDED = "discarded"  # too short to be a prompt; a cough, a door
+
+
+class VadStrategy(Protocol):
+    """Voice/silence decision for one frame.
+
+    A protocol so ``webrtcvad`` can be swapped for Silero without touching the
+    state machine, should noise robustness ever become a measured problem.
+    """
+
+    def is_speech(self, frame: bytes, sample_rate: int) -> bool: ...
+
+
+class EnergyVad:
+    """RMS threshold fallback, used when ``webrtcvad`` is not installed.
+
+    Deliberately crude: it keeps ``jarvis listen`` usable in a quiet room without
+    a compiled dependency, and it makes the state machine testable with synthetic
+    audio. It is not a substitute for a real VAD in a noisy one.
+    """
+
+    def __init__(self, threshold: float = 0.02) -> None:
+        self._threshold = threshold
+
+    def is_speech(self, frame: bytes, sample_rate: int) -> bool:
+        return rms(frame) >= self._threshold
+
+
+def rms(frame: bytes) -> float:
+    """Root mean square of 16-bit little-endian PCM, normalised to 0..1.
+
+    Used for the vu-meter as well as the fallback VAD, so it lives here rather
+    than in the capture layer: both callers want the same number.
+    """
+    if len(frame) < 2:
+        return 0.0
+    total = 0
+    for index in range(0, len(frame) - 1, 2):
+        sample = int.from_bytes(frame[index : index + 2], "little", signed=True)
+        total += sample * sample
+    return math.sqrt(total / (len(frame) // 2)) / 32768.0
+
+
+def load_strategy(aggressiveness: int = 2) -> VadStrategy:
+    """Return ``webrtcvad`` if available, else the energy fallback.
+
+    Degrading rather than raising: a missing optional dependency should cost
+    accuracy, not the whole session.
+    """
+    try:
+        import webrtcvad
+    except ImportError:
+        return EnergyVad()
+
+    return _WebrtcVad(webrtcvad.Vad(aggressiveness))
+
+
+class _WebrtcVad:
+    """Thin adapter, so the third-party object never leaks into the machine."""
+
+    def __init__(self, vad: object) -> None:
+        self._vad = vad
+
+    def is_speech(self, frame: bytes, sample_rate: int) -> bool:
+        try:
+            return bool(self._vad.is_speech(frame, sample_rate))  # type: ignore[attr-defined]
+        except Exception:
+            # webrtcvad rejects frames that are not exactly 10/20/30 ms. A short
+            # final frame at end of stream is normal, not an error.
+            return False
+
+
+@dataclass(frozen=True, slots=True)
+class VadSettings:
+    """Timings, in milliseconds, converted to frame counts on use."""
+
+    frame_ms: int = 20
+    sample_rate: int = 16_000
+    # Silence that ends an utterance. Under ~400 ms, normal pauses between
+    # clauses cut a sentence in half and send it as two prompts.
+    silence_ms: int = 700
+    # Speech shorter than this never becomes a prompt.
+    min_speech_ms: int = 250
+
+    @property
+    def frame_bytes(self) -> int:
+        """Bytes in one frame: 16-bit mono at ``sample_rate``."""
+        return int(self.sample_rate * self.frame_ms / 1000) * 2
+
+    @property
+    def silence_frames(self) -> int:
+        return max(1, round(self.silence_ms / self.frame_ms))
+
+    @property
+    def min_speech_frames(self) -> int:
+        return max(1, round(self.min_speech_ms / self.frame_ms))
+
+
+class VadMachine:
+    """``SILENCE -> SPEECH -> TRAILING -> COMMIT``, one frame at a time.
+
+    Pure and synchronous: it holds no audio device, no task and no clock, taking
+    time from the frames it is given. That is what lets the whole gate be tested
+    on synthetic PCM with no hardware.
+
+    A frame that resumes speech during TRAILING returns to SPEECH rather than
+    committing, which is the difference between hearing one sentence and hearing
+    each of its clauses as a separate prompt.
+    """
+
+    def __init__(
+        self,
+        settings: VadSettings | None = None,
+        strategy: VadStrategy | None = None,
+    ) -> None:
+        self._settings = settings or VadSettings()
+        self._strategy = strategy or load_strategy()
+        self._state = VoiceState.SILENCE
+        self._speech_frames = 0
+        self._silence_frames = 0
+
+    @property
+    def state(self) -> VoiceState:
+        return self._state
+
+    @property
+    def settings(self) -> VadSettings:
+        return self._settings
+
+    def push(self, frame: bytes) -> Iterator[VadEvent]:
+        """Feed one frame, yielding whatever it decided.
+
+        Yields at most two events, and only ever on a transition: STARTED when
+        speech begins, then COMMIT or DISCARDED when it ends.
+        """
+        speaking = self._strategy.is_speech(frame, self._settings.sample_rate)
+
+        if self._state is VoiceState.SILENCE:
+            if speaking:
+                self._state = VoiceState.SPEECH
+                self._speech_frames = 1
+                self._silence_frames = 0
+                yield VadEvent.STARTED
+            return
+
+        if self._state is VoiceState.SPEECH:
+            if speaking:
+                self._speech_frames += 1
+            else:
+                self._state = VoiceState.TRAILING
+                self._silence_frames = 1
+            return
+
+        # TRAILING
+        if speaking:
+            self._state = VoiceState.SPEECH
+            self._speech_frames += 1
+            self._silence_frames = 0
+            return
+
+        self._silence_frames += 1
+        if self._silence_frames >= self._settings.silence_frames:
+            yield self._finish()
+
+    def flush(self) -> Iterator[VadEvent]:
+        """End the utterance now, as ``Ctrl+S`` or a closing stream does."""
+        if self._state is not VoiceState.SILENCE:
+            yield self._finish()
+
+    def _finish(self) -> VadEvent:
+        long_enough = self._speech_frames >= self._settings.min_speech_frames
+        self._state = VoiceState.SILENCE
+        self._speech_frames = 0
+        self._silence_frames = 0
+        return VadEvent.COMMIT if long_enough else VadEvent.DISCARDED

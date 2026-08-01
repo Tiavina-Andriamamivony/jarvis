@@ -18,8 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 voice = [
+    # No numpy: raw PCM streams take bytes, and the vu-meter RMS is one loop.
     "sounddevice>=0.4.6",
-    "numpy>=1.26",
     "webrtcvad-wheels>=2.0.14",
     "websockets>=12.0",
     "httpx>=0.27",
@@ -63,3 +63,10 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.11"
 strict = true
 files = ["src", "tests"]
+
+# Optional audio dependencies ship no type information. They are used behind our
+# own typed wrappers, so the untyped boundary is one import deep.
+[[tool.mypy.overrides]]
+module = ["sounddevice", "webrtcvad"]
+ignore_missing_imports = true
+follow_untyped_imports = false

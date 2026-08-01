@@ -1,0 +1,119 @@
+"""The VAD state machine, on synthetic PCM. No microphone, no network.
+
+The machine takes its time from the frames it is given, so a whole conversation
+can be replayed deterministically in microseconds.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+
+from jarvis.voice.vad import (
+    EnergyVad,
+    VadEvent,
+    VadMachine,
+    VadSettings,
+    VoiceState,
+    rms,
+)
+
+SETTINGS = VadSettings(frame_ms=20, sample_rate=16_000, silence_ms=200, min_speech_ms=100)
+SAMPLES = SETTINGS.frame_bytes // 2
+
+
+def tone(amplitude: float = 0.4) -> bytes:
+    """One frame of a sine wave, loud enough to read as speech."""
+    peak = int(amplitude * 32767)
+    return struct.pack(
+        f"<{SAMPLES}h",
+        *(
+            int(peak * math.sin(2 * math.pi * 440 * n / SETTINGS.sample_rate))
+            for n in range(SAMPLES)
+        ),
+    )
+
+
+def quiet() -> bytes:
+    return b"\x00\x00" * SAMPLES
+
+
+def machine() -> VadMachine:
+    # The energy strategy keeps the test about the state machine rather than
+    # about webrtcvad's opinion of a sine wave.
+    return VadMachine(SETTINGS, EnergyVad(threshold=0.02))
+
+
+def feed(vad: VadMachine, frames: list[bytes]) -> list[VadEvent]:
+    return [event for frame in frames for event in vad.push(frame)]
+
+
+def test_silence_alone_never_commits() -> None:
+    vad = machine()
+    assert feed(vad, [quiet()] * 50) == []
+    assert vad.state is VoiceState.SILENCE
+
+
+def test_speech_then_silence_commits_once() -> None:
+    vad = machine()
+    events = feed(vad, [tone()] * 10 + [quiet()] * 20)
+    assert events == [VadEvent.STARTED, VadEvent.COMMIT]
+    assert vad.state is VoiceState.SILENCE
+
+
+def test_a_pause_mid_sentence_does_not_split_it() -> None:
+    """The whole point of trailing silence: one sentence, one prompt.
+
+    Below the silence threshold the speaker is still speaking, so resuming must
+    return to SPEECH rather than commit a half-sentence.
+    """
+    vad = machine()
+    frames = [tone()] * 10 + [quiet()] * 5 + [tone()] * 10 + [quiet()] * 20
+    assert feed(vad, frames) == [VadEvent.STARTED, VadEvent.COMMIT]
+
+
+def test_a_cough_is_discarded_not_sent() -> None:
+    vad = machine()
+    # 2 frames = 40 ms, under the 100 ms floor.
+    events = feed(vad, [tone()] * 2 + [quiet()] * 20)
+    assert events == [VadEvent.STARTED, VadEvent.DISCARDED]
+
+
+def test_speech_still_running_has_not_committed() -> None:
+    vad = machine()
+    assert feed(vad, [tone()] * 30) == [VadEvent.STARTED]
+    assert vad.state is VoiceState.SPEECH
+
+
+def test_flush_ends_the_utterance_now() -> None:
+    """Ctrl+S and a closing stream both need to end a turn without waiting."""
+    vad = machine()
+    feed(vad, [tone()] * 10)
+    assert list(vad.flush()) == [VadEvent.COMMIT]
+    assert vad.state is VoiceState.SILENCE
+    # Nothing left to flush.
+    assert list(vad.flush()) == []
+
+
+def test_two_utterances_in_a_row() -> None:
+    vad = machine()
+    frames = [tone()] * 10 + [quiet()] * 20 + [tone()] * 10 + [quiet()] * 20
+    assert feed(vad, frames) == [
+        VadEvent.STARTED,
+        VadEvent.COMMIT,
+        VadEvent.STARTED,
+        VadEvent.COMMIT,
+    ]
+
+
+def test_frame_geometry_matches_the_configured_timings() -> None:
+    settings = VadSettings(frame_ms=20, sample_rate=16_000, silence_ms=700)
+    assert settings.frame_bytes == 640  # 320 samples * 2 bytes
+    assert settings.silence_frames == 35
+
+
+def test_rms_reads_zero_on_silence_and_scales_with_volume() -> None:
+    assert rms(quiet()) == 0.0
+    assert rms(tone(0.8)) > rms(tone(0.2)) > 0.0
+    # Short or empty buffers must not divide by zero.
+    assert rms(b"") == 0.0

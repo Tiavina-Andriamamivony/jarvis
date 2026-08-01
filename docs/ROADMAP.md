@@ -55,7 +55,7 @@ Le test d'intégration tier B a payé son écriture immédiatement : `codex exec
 attend l'EOF de stdin avant de démarrer son tour, ce qui figeait chaque tour réel
 alors que toute la suite sur agents factices restait verte.
 
-## Phase 3 — Vocal
+## Phase 3 — Vocal ✅
 
 - `voice/capture.py`, `voice/vad.py` — 20 ms, `webrtcvad`, machine à états.
 - `voice/stt.py` — WebSocket Scribe v2 Realtime, commit manuel, partiels.
@@ -68,6 +68,16 @@ WebSocket.
 
 **Démonstration** : `jarvis listen` affiche le vumètre et les transcripts en
 console. `jarvis say "..."` vocalise. Vérifiable au casque.
+
+Vérifié sur la machine de référence : la capture réelle tourne (100 trames de
+640 octets, aucune perte, parole détectée par `webrtcvad`). Sans
+`ELEVENLABS_API_KEY`, les deux commandes s'arrêtent sur un message clair au lieu
+de planter — le vocal se dégrade, le pilotage reste entier. Les protocoles STT et
+TTS sont testés contre un vrai serveur WebSocket local aux formats de message
+documentés, donc sans réseau ni clé.
+
+`numpy` a été retiré des dépendances : les flux PCM bruts prennent des octets et
+le RMS du vumètre tient en une boucle.
 
 ## Phase 4 — TUI
 

@@ -10,9 +10,9 @@ sont déjà installés sur votre machine.
 
 [![Python](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![Licence MIT](https://img.shields.io/badge/licence-MIT-black)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-120%20passed-2ea043)](tests/)
+[![Tests](https://img.shields.io/badge/tests-158%20passed-2ea043)](tests/)
 [![mypy strict](https://img.shields.io/badge/mypy-strict-1f6feb)](pyproject.toml)
-[![Phase](https://img.shields.io/badge/phase-2%2F6-f0883e)](docs/ROADMAP.md)
+[![Phase](https://img.shields.io/badge/phase-3%2F6-f0883e)](docs/ROADMAP.md)
 
 [Démarrer](#démarrer) · [Comment ça marche](#comment-ça-marche) ·
 [Providers](#providers-supportés) · [Architecture](#architecture) ·
@@ -121,6 +121,8 @@ Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste enti
 | `jarvis` | menu de sélection, puis session complète |
 | `jarvis providers` | ce qui est installé, avec tier et capacités mesurées |
 | `jarvis send -p claude "..."` | un tour, en texte brut, sans voix ni TUI |
+| `jarvis listen` | vumètre et transcripts live, sans provider |
+| `jarvis say "..."` | vocalise une ligne, vérifie la sortie audio |
 | `jarvis doctor` | diagnostic : binaires, PortAudio, clés, Python |
 | `jarvis config` | configuration effective après toutes les précédences |
 
@@ -187,7 +189,7 @@ de type, pas un abonnement silencieusement mort.
 | 0 | conception, ADR, capacités mesurées | ✅ |
 | 1 | config, event bus, détection des providers | ✅ |
 | 2 | adaptateurs tier A et B, `jarvis send` | ✅ |
-| 3 | VAD, STT streaming, TTS streaming | ◻ |
+| 3 | VAD, STT streaming, TTS streaming | ✅ |
 | 4 | TUI Textual, thème `iron`, raccourcis | ◻ |
 | 5 | permissions, fenêtre d'annulation, tier C | ◻ |
 | 6 | plugins, packaging Arch, PyPI | ◻ |
@@ -203,7 +205,7 @@ refusés en amont par leur compte — les deux messages sont relayés tels quels
 git clone https://github.com/<vous>/jarvis && cd jarvis
 uv sync
 
-uv run pytest                 # 120 tests, aucun réseau
+uv run pytest                 # 158 tests, aucun réseau
 uv run pytest -m integration  # contre les vrais binaires installés
 uv run ruff check src tests
 uv run mypy src tests         # strict
