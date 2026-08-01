@@ -80,8 +80,16 @@ def test_none_overrides_are_ignored(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [("1", True), ("true", True), ("yes", True), ("on", True),
-     ("0", False), ("false", False), ("no", False), ("off", False)],
+    [
+        ("1", True),
+        ("true", True),
+        ("yes", True),
+        ("on", True),
+        ("0", False),
+        ("false", False),
+        ("no", False),
+        ("off", False),
+    ],
 )
 def test_env_booleans(raw: str, expected: bool) -> None:
     assert load_config(Path("/nonexistent"), env={"JARVIS_TTS": raw}).tts.enabled is expected

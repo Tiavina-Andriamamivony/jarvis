@@ -173,8 +173,7 @@ async def test_runs_in_the_requested_directory(tmp_path) -> None:  # type: ignor
 
 async def test_env_is_merged_not_replaced() -> None:
     script = (
-        "import os\n"
-        "print(os.environ.get('JARVIS_TEST', '-'), bool(os.environ.get('PATH')))"
+        "import os\nprint(os.environ.get('JARVIS_TEST', '-'), bool(os.environ.get('PATH')))"
     )
     async with Executor(py(script), env={"JARVIS_TEST": "yes"}) as ex:
         lines = [line async for line in ex.lines()]
