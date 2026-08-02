@@ -305,22 +305,88 @@ async def _listen(cfg: object, seconds: float) -> None:
         typer.echo()
 
 
+@app.command("voices")
+def voices_cmd(
+    choose: Annotated[
+        str | None,
+        typer.Option("--set", help="Pick a voice by number, name or id, and save it."),
+    ] = None,
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+) -> None:
+    """List the voices available to your key, and pick one.
+
+    With no options this prints the catalogue and asks. ``--set`` skips the
+    question, which is what a script wants.
+    """
+    from jarvis.core.config import set_value
+    from jarvis.voice import voices as catalogue
+    from jarvis.voice.stt import api_key
+
+    cfg = _load(config_file)
+    current = cfg.tts.voice  # type: ignore[attr-defined]
+    available, note = catalogue.catalogue(api_key())
+
+    typer.secho(f"Voices ({len(available)})\n", bold=True)
+    for index, voice in enumerate(available, start=1):
+        mark = "*" if voice.voice_id == current else " "
+        typer.secho(f" {mark}[{index}] ", fg=typer.colors.GREEN if mark == "*" else None, nl=False)
+        typer.secho(f"{voice.name:<16}", bold=True, nl=False)
+        typer.secho(f"{voice.voice_id:<24}", fg=typer.colors.BRIGHT_BLACK, nl=False)
+        typer.echo(f"{voice.labels:<28}", nl=False)
+        # Measured on a free key: the rest answer with a subscription error.
+        typer.secho("free" if voice.free else "", fg=typer.colors.GREEN)
+    if note:
+        typer.secho(f"\n{note}", fg=typer.colors.YELLOW)
+        typer.secho(
+            "'free' marks voices a free plan can use; the others need a subscription.",
+            fg=typer.colors.BRIGHT_BLACK,
+        )
+
+    answer = choose
+    if answer is None:
+        typer.echo()
+        answer = typer.prompt("Voice (number, name or id; empty to keep)", default="", show_default=False)
+    if not answer.strip():
+        typer.secho(f"\nUnchanged: {current}", fg=typer.colors.BRIGHT_BLACK)
+        return
+
+    voice_id = catalogue.resolve(answer, available)
+    written = set_value("tts", "voice", voice_id, config_file)
+    name = next((v.name for v in available if v.voice_id == voice_id), voice_id)
+    typer.secho(f"\n{name}", bold=True, nl=False)
+    typer.secho(f"  {voice_id}", fg=typer.colors.BRIGHT_BLACK)
+    typer.echo(f"saved to {written}")
+
+
 @app.command("say")
 def say_cmd(
     text: Annotated[str, typer.Argument(help="Text to speak.")],
+    voice: Annotated[
+        str | None,
+        typer.Option("--voice", "-v", help="Voice number, name or id; overrides config."),
+    ] = None,
     config_file: Annotated[
         Path | None, typer.Option("--config", help="Alternate config file.")
     ] = None,
 ) -> None:
     """Speak a line through ElevenLabs. Checks the output half of the pipeline."""
     cfg = _load(config_file)
-    asyncio.run(_say(cfg, text))
+    asyncio.run(_say(cfg, text, voice))
 
 
-async def _say(cfg: object, text: str) -> None:
+async def _say(cfg: object, text: str, wanted: str | None = None) -> None:
+    from jarvis.voice import voices as catalogue
+    from jarvis.voice.stt import api_key
     from jarvis.voice.tts import ElevenTts, TtsError
 
-    tts = ElevenTts(voice=cfg.tts.voice, model=cfg.tts.model)  # type: ignore[attr-defined]
+    voice = cfg.tts.voice  # type: ignore[attr-defined]
+    if wanted:
+        available, _ = catalogue.catalogue(api_key())
+        voice = catalogue.resolve(wanted, available)
+
+    tts = ElevenTts(voice=voice, model=cfg.tts.model)  # type: ignore[attr-defined]
     try:
         await tts.speak(text)
         # speak() returns as soon as synthesis is under way, so wait it out.
@@ -330,6 +396,13 @@ async def _say(cfg: object, text: str) -> None:
         raise typer.Exit(code=1) from exc
     finally:
         await tts.close()
+
+    # A failure inside the task is logged, not raised: report it here so the
+    # exit status tells the truth.
+    if tts.failure:
+        typer.secho(tts.failure, fg=typer.colors.RED, err=True)
+        typer.secho("Try another voice: jarvis voices", fg=typer.colors.YELLOW, err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command("config")

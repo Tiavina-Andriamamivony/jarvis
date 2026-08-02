@@ -68,7 +68,11 @@ class SttConfig(_Base):
 
 class TtsConfig(_Base):
     enabled: bool = True
-    voice: str = "Rachel"
+    # A voice *id*, not a display name: the API rejects "Rachel" with "a voice
+    # with voice_id Rachel does not exist". The default is one a free key can
+    # actually use, so a first `jarvis say` makes a sound. `jarvis voices` lists
+    # the rest.
+    voice: str = "EXAVITQu4vr4xnSDxMaL"  # Sarah, see voice/voices.py
     model: str = "eleven_flash_v2_5"
     # Pause playback while the mic is armed, to stop speakers feeding the mic
     # and to avoid transcribing our own voice (ADR-0007).
@@ -204,6 +208,46 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
         else:
             out[key] = value
     return out
+
+
+def set_value(section: str, field: str, value: str, path: Path | None = None) -> Path:
+    """Persist one setting, leaving the rest of the file as the user wrote it.
+
+    A line rewrite rather than a full serialise: dumping the model back would
+    replace a hand-written config -- comments, ordering, unset defaults made
+    explicit -- with a machine-generated one. Only the target line is touched.
+
+    Returns the file written.
+    """
+    target = path or config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+
+    line = f'{field} = "{value}"'
+    lines = existing.splitlines()
+    header = f"[{section}]"
+
+    # Find the section, then the field inside it.
+    start = next((i for i, text in enumerate(lines) if text.strip() == header), None)
+    if start is None:
+        block = ["", header, line] if lines else [header, line]
+        target.write_text("\n".join([*lines, *block]).lstrip("\n") + "\n", encoding="utf-8")
+        return target
+
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
+        len(lines),
+    )
+    for index in range(start + 1, end):
+        stripped = lines[index].strip()
+        if stripped.startswith(f"{field} ") or stripped.startswith(f"{field}="):
+            lines[index] = line
+            break
+    else:
+        lines.insert(end, line)
+
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
 
 
 def load_config(

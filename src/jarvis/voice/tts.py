@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 from jarvis.voice.stt import API_KEY_ENV, api_key
+from jarvis.voice.voices import DEFAULT_VOICE
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ class ElevenTts:
         self,
         *,
         key: str | None = None,
-        voice: str = "Rachel",
+        voice: str = DEFAULT_VOICE,  # an id, never a display name
         model: str = "eleven_flash_v2_5",
         url: str = DEFAULT_URL,
         connect: Any = None,
@@ -141,10 +142,16 @@ class ElevenTts:
         # thread cannot be recalled, so cancellation alone would still let one
         # buffer reach the speaker after the cut. This flag closes that window.
         self._stopped = asyncio.Event()
+        self._failure: str | None = None
 
     @property
     def enabled(self) -> bool:
         return bool(self._key)
+
+    @property
+    def failure(self) -> str | None:
+        """Why the last utterance produced no sound, if it did not."""
+        return self._failure
 
     def endpoint(self, voice_id: str | None = None) -> str:
         query = {"model_id": self._model, "output_format": OUTPUT_FORMAT}
@@ -158,6 +165,7 @@ class ElevenTts:
             raise TtsError(f"{API_KEY_ENV} is not set; speech synthesis is unavailable")
         await self.stop()
         self._stopped.clear()
+        self._failure = None
         self._task = asyncio.create_task(self._run(text), name="tts:speak")
 
     async def wait(self) -> None:
@@ -190,8 +198,13 @@ class ElevenTts:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Synthesis failing is never fatal: the text is on screen already.
-            logger.warning("speech synthesis failed: %s", exc)
+            # Never raised into the session: the text is on screen already, and
+            # losing the voice must not lose the turn. Kept so a caller that
+            # cares -- `jarvis say` -- can report it.
+            self._failure = _close_reason(exc) if not isinstance(exc, TtsError) else str(exc)
+            # debug, not warning: whoever cares reads ``failure`` and reports it
+            # once. Logging at warning printed the same sentence twice.
+            logger.debug("speech synthesis failed: %s", self._failure)
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
         """Yield raw PCM for ``text``, sentence by sentence."""
@@ -212,15 +225,21 @@ class ElevenTts:
                 await ws.send(json.dumps({"text": sentence + " "}))
             await ws.send(json.dumps({"text": ""}))  # end of stream
 
-            async for raw in ws:
-                message = _decode(raw)
-                if message is None:
-                    continue
-                audio = message.get("audio")
-                if isinstance(audio, str) and audio:
-                    yield base64.b64decode(audio)
-                if message.get("isFinal"):
-                    return
+            try:
+                async for raw in ws:
+                    message = _decode(raw)
+                    if message is None:
+                        continue
+                    audio = message.get("audio")
+                    if isinstance(audio, str) and audio:
+                        yield base64.b64decode(audio)
+                    if message.get("isFinal"):
+                        return
+            except Exception as exc:
+                # ElevenLabs refuses a voice or a plan by closing with a policy
+                # frame. Its reason is the useful part; the websockets exception
+                # text around it is not.
+                raise TtsError(_close_reason(exc)) from exc
         finally:
             with contextlib.suppress(Exception):
                 await ws.close()
@@ -245,6 +264,18 @@ def _open_player() -> Any:
     stream = sounddevice.RawOutputStream(samplerate=PLAYBACK_RATE, channels=1, dtype="int16")
     stream.start()
     return stream
+
+
+def _close_reason(exc: Exception) -> str:
+    """Pull the server's own sentence out of a WebSocket close.
+
+    ``websockets`` renders a close as "received 1008 (policy violation) <reason>;
+    then sent 1008 …", which repeats the only part worth reading.
+    """
+    text = str(exc)
+    head = text.split("; then sent")[0]
+    _, _, reason = head.partition(")")
+    return (reason or head).strip() or "speech synthesis refused the request"
 
 
 def _decode(raw: object) -> dict[str, Any] | None:

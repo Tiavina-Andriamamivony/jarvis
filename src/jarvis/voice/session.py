@@ -19,6 +19,7 @@ from jarvis.core.config import Config
 from jarvis.core.events import (
     AudioLevel,
     EventBus,
+    ProviderOutput,
     TtsEnd,
     TtsStart,
     VoiceStart,
@@ -127,8 +128,24 @@ class VoiceSession:
             self._bus.publish(TtsStart(text=text))
             await self._tts.speak(text)
         except TtsError as exc:
-            logger.info("speech synthesis unavailable: %s", exc)
-            self._bus.publish(TtsEnd(interrupted=True))
+            self._report_mute(str(exc))
+            return
+        # A refusal surfaces inside the synthesis task, so it is not raised here.
+        # Reported once, then muted: repeating a subscription error for every
+        # sentence of a long answer would bury the answer itself.
+        failure = getattr(self._tts, "failure", None)
+        if failure:
+            self._report_mute(failure)
+
+    def _report_mute(self, reason: str) -> None:
+        """Announce that the voice is gone, without taking the session with it."""
+        self._bus.publish(TtsEnd(interrupted=True))
+        if not self._muted:
+            self._muted = True
+            logger.warning("speech synthesis unavailable, muting: %s", reason)
+            self._bus.publish(
+                ProviderOutput(provider_id="jarvis", text=f"[voice off: {reason}]", channel="log")
+            )
 
     async def feed_agent_text(self, chunk: str) -> None:
         """Accumulate streamed agent output, speaking it sentence by sentence."""

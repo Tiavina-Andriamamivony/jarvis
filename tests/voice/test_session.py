@@ -14,7 +14,15 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from jarvis.core.config import Config
-from jarvis.core.events import AudioLevel, Event, EventBus, VoiceStart, VoiceStop, VoiceText
+from jarvis.core.events import (
+    AudioLevel,
+    Event,
+    EventBus,
+    ProviderOutput,
+    VoiceStart,
+    VoiceStop,
+    VoiceText,
+)
 from jarvis.voice.session import VoiceSession
 from jarvis.voice.stt import Transcript
 from jarvis.voice.vad import EnergyVad
@@ -76,9 +84,12 @@ class FakeStt:
 
 
 class FakeTts:
-    def __init__(self) -> None:
+    def __init__(self, failure: str | None = None) -> None:
         self.spoken: list[str] = []
         self.stops = 0
+        # Mirrors ElevenTts: a refusal surfaces inside the synthesis task, so it
+        # is read afterwards rather than raised.
+        self.failure = failure
 
     async def speak(self, text: str) -> None:
         self.spoken.append(text)
@@ -166,6 +177,24 @@ async def test_agent_text_is_spoken_sentence_by_sentence() -> None:
     await voice.flush_agent_text()
 
     assert tts.spoken == ["I read the file.", "Now editing"]
+
+
+async def test_a_refused_voice_mutes_once_and_says_so() -> None:
+    """A subscription error repeated per sentence would bury the answer."""
+    voice, _, tts, seen = await session([])
+    tts.failure = "Free users cannot use library voices via the API."
+
+    await voice.say("first")
+    await voice.say("second")
+    await voice.say("third")
+    await asyncio.sleep(0.05)  # the bus delivers on its own tasks
+
+    notices = [e for e in kinds(seen, ProviderOutput) if "voice off" in e.text]
+    assert len(notices) == 1
+    assert "Free users cannot" in notices[0].text
+    assert voice.muted is True
+    # Only the first sentence was ever attempted.
+    assert tts.spoken == ["first"]
 
 
 async def test_mute_silences_output_and_cuts_playback() -> None:
