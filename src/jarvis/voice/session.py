@@ -144,7 +144,9 @@ class VoiceSession:
             self._muted = True
             logger.warning("speech synthesis unavailable, muting: %s", reason)
             self._bus.publish(
-                ProviderOutput(provider_id="jarvis", text=f"[voice off: {reason}]", channel="log")
+                ProviderOutput(
+                    provider_id="jarvis", text=f"[voice off: {reason}]", channel="log"
+                )
             )
 
     async def feed_agent_text(self, chunk: str) -> None:

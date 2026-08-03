@@ -210,12 +210,15 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def set_value(section: str, field: str, value: str, path: Path | None = None) -> Path:
+def set_value(section: str | None, field: str, value: str, path: Path | None = None) -> Path:
     """Persist one setting, leaving the rest of the file as the user wrote it.
 
     A line rewrite rather than a full serialise: dumping the model back would
     replace a hand-written config -- comments, ordering, unset defaults made
     explicit -- with a machine-generated one. Only the target line is touched.
+
+    ``section`` is ``None`` for a top-level key such as ``provider``, which TOML
+    requires to sit above the first section header.
 
     Returns the file written.
     """
@@ -225,19 +228,26 @@ def set_value(section: str, field: str, value: str, path: Path | None = None) ->
 
     line = f'{field} = "{value}"'
     lines = existing.splitlines()
-    header = f"[{section}]"
 
-    # Find the section, then the field inside it.
-    start = next((i for i, text in enumerate(lines) if text.strip() == header), None)
-    if start is None:
-        block = ["", header, line] if lines else [header, line]
-        target.write_text("\n".join([*lines, *block]).lstrip("\n") + "\n", encoding="utf-8")
-        return target
+    def first_header(begin: int) -> int:
+        return next(
+            (i for i in range(begin, len(lines)) if lines[i].lstrip().startswith("[")),
+            len(lines),
+        )
 
-    end = next(
-        (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
-        len(lines),
-    )
+    if section is None:
+        # The region above the first header. ``start`` is one before it so the
+        # search below can share the section path.
+        start, end = -1, first_header(0)
+    else:
+        header = f"[{section}]"
+        found = next((i for i, text in enumerate(lines) if text.strip() == header), None)
+        if found is None:
+            block = ["", header, line] if lines else [header, line]
+            target.write_text("\n".join([*lines, *block]).lstrip("\n") + "\n", encoding="utf-8")
+            return target
+        start, end = found, first_header(found + 1)
+
     for index in range(start + 1, end):
         stripped = lines[index].strip()
         if stripped.startswith(f"{field} ") or stripped.startswith(f"{field}="):

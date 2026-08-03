@@ -30,7 +30,9 @@ def test_replaces_an_existing_value_in_place(tmp_path: Path) -> None:
     assert 'voice = "new"' in text
     assert "old" not in text
     # Everything the user wrote is still there, in order.
-    assert text.index('provider = "claude"') < text.index("[tts]") < text.index("enabled = true")
+    assert (
+        text.index('provider = "claude"') < text.index("[tts]") < text.index("enabled = true")
+    )
 
 
 def test_adds_the_field_to_an_existing_section(tmp_path: Path) -> None:
@@ -59,7 +61,7 @@ def test_adds_a_missing_section(tmp_path: Path) -> None:
 def test_comments_survive(tmp_path: Path) -> None:
     """The reason this is a line rewrite and not a serialise."""
     target = tmp_path / "config.toml"
-    target.write_text("# my notes\n[tts]\n# why this voice\nvoice = \"old\"\n")
+    target.write_text('# my notes\n[tts]\n# why this voice\nvoice = "old"\n')
 
     set_value("tts", "voice", "new", target)
     text = target.read_text()

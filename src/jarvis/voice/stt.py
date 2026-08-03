@@ -75,8 +75,15 @@ class SttEngine(Protocol):
 
 
 def api_key() -> str | None:
-    """Read the key from the environment. Never from config.toml (ADR-0003)."""
-    return os.environ.get(API_KEY_ENV) or None
+    """The key, from the environment first, then the credentials file.
+
+    Never from config.toml (ADR-0003). The environment wins so an exported key
+    overrides whatever ``jarvis setup`` stored, which is what a CI job or a
+    per-project shell expects.
+    """
+    from jarvis.core.credentials import read_key
+
+    return os.environ.get(API_KEY_ENV) or read_key(API_KEY_ENV)
 
 
 class ScribeStt:

@@ -102,14 +102,16 @@ moins un agent installé.
 
 ```bash
 uv tool install jarvis-cli          # ou : pipx install jarvis-cli
+jarvis setup                        # clé, voix, provider par défaut
 jarvis doctor                       # vérifie binaires, audio, clés
 ```
 
-Pour la voix, une clé ElevenLabs — dans l'environnement, **jamais** dans un
-fichier de config :
+`jarvis setup` pose trois questions, toutes sautables. La clé ElevenLabs va dans
+`~/.config/jarvis/credentials` en `0600` — **jamais** dans `config.toml`, qui
+finit dans un dépôt de dotfiles. L'environnement reste prioritaire :
 
 ```bash
-export ELEVENLABS_API_KEY=sk_...
+export ELEVENLABS_API_KEY=sk_...    # l'emporte sur le fichier
 ```
 
 Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste entier.
@@ -119,10 +121,12 @@ Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste enti
 | Commande | Rôle |
 |---|---|
 | `jarvis` | menu de sélection, puis session complète |
+| `jarvis setup` | clé API, voix, provider par défaut, en une passe |
 | `jarvis providers` | ce qui est installé, avec tier et capacités mesurées |
 | `jarvis send -p claude "..."` | un tour, en texte brut, sans voix ni TUI |
 | `jarvis listen` | vumètre et transcripts live, sans provider |
 | `jarvis say "..."` | vocalise une ligne, vérifie la sortie audio |
+| `jarvis voices` | liste les voix disponibles pour votre clé, et en choisit une |
 | `jarvis doctor` | diagnostic : binaires, PortAudio, clés, Python |
 | `jarvis config` | configuration effective après toutes les précédences |
 
@@ -133,7 +137,7 @@ Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste enti
 ```toml
 provider = "claude"
 tts      = true
-voice    = "Rachel"
+voice    = "EXAVITQu4vr4xnSDxMaL"   # un *id*, pas un nom : `jarvis voices`
 theme    = "iron"
 
 [vad]

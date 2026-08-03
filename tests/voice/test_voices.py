@@ -31,7 +31,9 @@ def test_the_default_voice_works_on_a_free_plan() -> None:
 def test_account_voices_are_never_marked_as_needing_a_subscription(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = httpx.Client(transport=transport(200, {"voices": [{"voice_id": "v", "name": "N"}]}))
+    client = httpx.Client(
+        transport=transport(200, {"voices": [{"voice_id": "v", "name": "N"}]})
+    )
     monkeypatch.setattr(httpx, "get", lambda url, **kw: client.get(url, **kw))
     assert catalogue.fetch("key")[0].free is True
 
@@ -49,7 +51,9 @@ def test_an_unknown_value_passes_through() -> None:
 
 
 def transport(status: int, payload: Any) -> Any:
-    def handler(request: httpx.Request) -> httpx.Response:
+    # ``httpx`` arrives through importorskip, so it is a value here, not a
+    # module a type annotation can name.
+    def handler(request: Any) -> Any:
         return httpx.Response(status, json=payload)
 
     return httpx.MockTransport(handler)

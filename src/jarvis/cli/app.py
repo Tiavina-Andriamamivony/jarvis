@@ -14,7 +14,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -327,11 +327,34 @@ def voices_cmd(
     cfg = _load(config_file)
     current = cfg.tts.voice  # type: ignore[attr-defined]
     available, note = catalogue.catalogue(api_key())
+    _print_voices(available, current, note)
 
+    answer = choose
+    if answer is None:
+        typer.echo()
+        answer = typer.prompt(
+            "Voice (number, name or id; empty to keep)", default="", show_default=False
+        )
+    if not answer.strip():
+        typer.secho(f"\nUnchanged: {current}", fg=typer.colors.BRIGHT_BLACK)
+        return
+
+    voice_id = catalogue.resolve(answer, available)
+    written = set_value("tts", "voice", voice_id, config_file)
+    name = next((v.name for v in available if v.voice_id == voice_id), voice_id)
+    typer.secho(f"\n{name}", bold=True, nl=False)
+    typer.secho(f"  {voice_id}", fg=typer.colors.BRIGHT_BLACK)
+    typer.echo(f"saved to {written}")
+
+
+def _print_voices(available: list[Any], current: str, note: str | None) -> None:
+    """Render the catalogue, marking the one in use and the free-plan ones."""
     typer.secho(f"Voices ({len(available)})\n", bold=True)
     for index, voice in enumerate(available, start=1):
         mark = "*" if voice.voice_id == current else " "
-        typer.secho(f" {mark}[{index}] ", fg=typer.colors.GREEN if mark == "*" else None, nl=False)
+        typer.secho(
+            f" {mark}[{index}] ", fg=typer.colors.GREEN if mark == "*" else None, nl=False
+        )
         typer.secho(f"{voice.name:<16}", bold=True, nl=False)
         typer.secho(f"{voice.voice_id:<24}", fg=typer.colors.BRIGHT_BLACK, nl=False)
         typer.echo(f"{voice.labels:<28}", nl=False)
@@ -344,20 +367,103 @@ def voices_cmd(
             fg=typer.colors.BRIGHT_BLACK,
         )
 
-    answer = choose
-    if answer is None:
-        typer.echo()
-        answer = typer.prompt("Voice (number, name or id; empty to keep)", default="", show_default=False)
-    if not answer.strip():
-        typer.secho(f"\nUnchanged: {current}", fg=typer.colors.BRIGHT_BLACK)
-        return
 
-    voice_id = catalogue.resolve(answer, available)
-    written = set_value("tts", "voice", voice_id, config_file)
-    name = next((v.name for v in available if v.voice_id == voice_id), voice_id)
-    typer.secho(f"\n{name}", bold=True, nl=False)
-    typer.secho(f"  {voice_id}", fg=typer.colors.BRIGHT_BLACK)
-    typer.echo(f"saved to {written}")
+@app.command("setup")
+def setup_cmd(
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="Alternate config file.")
+    ] = None,
+) -> None:
+    """Walk through the three answers Jarvis needs: key, voice, provider.
+
+    Every step is skippable with an empty answer, and each one is written as it is
+    answered -- a Ctrl+C halfway through keeps what came before it.
+    """
+    from jarvis.core.config import set_value
+    from jarvis.core.credentials import credentials_path, masked, write_key
+    from jarvis.voice import voices as catalogue
+    from jarvis.voice.stt import API_KEY_ENV, api_key
+
+    cfg = _load(config_file)
+    typer.secho("Jarvis setup\n", bold=True)
+
+    # -- 1. the key ---------------------------------------------------------- #
+    typer.secho("1. ElevenLabs API key", bold=True)
+    key = api_key()
+    if key:
+        typer.echo(f"   current: {masked(key)}")
+    else:
+        typer.secho("   none: voice is off, text still works", fg=typer.colors.YELLOW)
+    typer.secho("   https://elevenlabs.io/app/settings/api-keys", fg=typer.colors.BRIGHT_BLACK)
+    # hide_input: a key pasted into a terminal stays in the scrollback otherwise.
+    answer = typer.prompt(
+        "   Key (empty to keep)", default="", show_default=False, hide_input=True
+    )
+    if answer.strip():
+        key = answer.strip()
+        written = write_key(API_KEY_ENV, key)
+        typer.secho(f"   saved to {written} (0600)", fg=typer.colors.GREEN)
+        if os.environ.get(API_KEY_ENV) and os.environ[API_KEY_ENV] != key:
+            # The environment wins on the next run, so a stale export would make
+            # this whole step look like it did nothing.
+            typer.secho(
+                f"   ! {API_KEY_ENV} is exported in this shell and overrides the file",
+                fg=typer.colors.YELLOW,
+            )
+
+    # -- 2. the voice -------------------------------------------------------- #
+    typer.secho("\n2. Voice", bold=True)
+    current_voice = cfg.tts.voice  # type: ignore[attr-defined]
+    available, note = catalogue.catalogue(key)
+    _print_voices(available, current_voice, note)
+    answer = typer.prompt(
+        "   Voice (number, name or id; empty to keep)", default="", show_default=False
+    )
+    if answer.strip():
+        voice_id = catalogue.resolve(answer, available)
+        set_value("tts", "voice", voice_id, config_file)
+        name = next((v.name for v in available if v.voice_id == voice_id), voice_id)
+        typer.secho(f"   {name}  {voice_id}", fg=typer.colors.GREEN)
+
+    # -- 3. the provider ----------------------------------------------------- #
+    typer.secho("\n3. Default provider", bold=True)
+    commands = {pid: pc.command for pid, pc in cfg.providers.items()}  # type: ignore[attr-defined]
+    found = detect(commands=commands)
+    if not found:
+        typer.secho("   none detected; install an agent, then rerun", fg=typer.colors.YELLOW)
+    else:
+        for index, item in enumerate(found, start=1):
+            mark = "*" if item.id == cfg.provider else " "  # type: ignore[attr-defined]
+            typer.secho(
+                f" {mark}[{index}] ", fg=typer.colors.GREEN if mark == "*" else None, nl=False
+            )
+            typer.secho(f"{item.name:<16}", bold=True, nl=False)
+            typer.secho(
+                f"tier {item.spec.tier.value} {item.spec.tier.label}", fg=_tier_colour(item)
+            )
+        answer = typer.prompt(
+            "   Provider (number or id; empty to keep)", default="", show_default=False
+        )
+        if answer.strip():
+            try:
+                choice = select.resolve(found, answer=answer)
+            except select.SelectionError as exc:
+                typer.secho(f"   {exc}", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1) from exc
+            set_value(None, "provider", choice.provider.id, config_file)
+            typer.secho(f"   {choice.provider.name}", fg=typer.colors.GREEN)
+
+    typer.secho(f"\nConfig: {config_file or config_path()}", fg=typer.colors.BRIGHT_BLACK)
+    typer.secho(f"Key:    {credentials_path()}", fg=typer.colors.BRIGHT_BLACK)
+    typer.secho("Check it all with: jarvis doctor", fg=typer.colors.BRIGHT_BLACK)
+
+
+def _tier_colour(item: DetectedProvider) -> str:
+    return {
+        Tier.ACP: typer.colors.GREEN,
+        Tier.JSONL: typer.colors.CYAN,
+        Tier.PTY: typer.colors.YELLOW,
+    }[item.spec.tier]
 
 
 @app.command("say")
@@ -464,11 +570,17 @@ def doctor_cmd(
         check("sounddevice", False, f"missing ({type(exc).__name__}); install jarvis[voice]")
 
     typer.secho("\nCredentials", bold=True)
-    has_key = bool(os.environ.get("ELEVENLABS_API_KEY"))
+    from jarvis.core.credentials import credentials_path, masked
+    from jarvis.voice.stt import API_KEY_ENV, api_key
+
+    key = api_key()
+    where = "environment" if os.environ.get(API_KEY_ENV) else str(credentials_path())
     check(
-        "ELEVENLABS_API_KEY",
-        has_key,
-        "set" if has_key else "unset -- voice disabled, text still works",
+        API_KEY_ENV,
+        bool(key),
+        f"{masked(key)} from {where}"
+        if key
+        else "unset -- run jarvis setup, or stay text-only",
     )
 
     typer.secho("\nEnvironment", bold=True)
