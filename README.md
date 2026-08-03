@@ -10,9 +10,9 @@ sont déjà installés sur votre machine.
 
 [![Python](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![Licence MIT](https://img.shields.io/badge/licence-MIT-black)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-158%20passed-2ea043)](tests/)
+[![Tests](https://img.shields.io/badge/tests-220%20passed-2ea043)](tests/)
 [![mypy strict](https://img.shields.io/badge/mypy-strict-1f6feb)](pyproject.toml)
-[![Phase](https://img.shields.io/badge/phase-3%2F6-f0883e)](docs/ROADMAP.md)
+[![Phase](https://img.shields.io/badge/phase-4%2F6-f0883e)](docs/ROADMAP.md)
 
 [Démarrer](#démarrer) · [Comment ça marche](#comment-ça-marche) ·
 [Providers](#providers-supportés) · [Architecture](#architecture) ·
@@ -74,7 +74,7 @@ colonnes. Vous parlez. Le silence envoie. Aucun bouton, aucun Entrée.
 │                       │  + @app.post("/users")         │
 │  transcript live      │  + async def create_user(...   │
 └───────────────────────┴────────────────────────────────┘
-  ^C quitter   ^M mute   ^P provider   ^S micro   ^L clear
+  ^C quitter   f2 mute   ^P provider   f3 micro   ^L clear
 ```
 
 ## Providers supportés
@@ -101,10 +101,14 @@ existe déjà.
 moins un agent installé.
 
 ```bash
-uv tool install jarvis-cli          # ou : pipx install jarvis-cli
-jarvis setup                        # clé, voix, provider par défaut
-jarvis doctor                       # vérifie binaires, audio, clés
+uv tool install "jarvis-cli[voice,ui]"   # ou : pipx install "jarvis-cli[voice,ui]"
+jarvis setup                             # clé, voix, provider par défaut
+jarvis doctor                            # vérifie binaires, audio, clés
 ```
+
+Les deux extras sont séparés exprès : `voice` tire PortAudio et les WebSockets,
+`ui` tire Textual. Sans `ui`, tout reste pilotable en ligne de commande
+(`jarvis send`) ; sans `voice`, le HUD marche au clavier.
 
 `jarvis setup` pose trois questions, toutes sautables. La clé ElevenLabs va dans
 `~/.config/jarvis/credentials` en `0600` — **jamais** dans `config.toml`, qui
@@ -121,6 +125,7 @@ Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste enti
 | Commande | Rôle |
 |---|---|
 | `jarvis` | menu de sélection, puis session complète |
+| `jarvis start --no-voice` | le HUD au clavier seul, sans toucher au micro |
 | `jarvis setup` | clé API, voix, provider par défaut, en une passe |
 | `jarvis providers` | ce qui est installé, avec tier et capacités mesurées |
 | `jarvis send -p claude "..."` | un tour, en texte brut, sans voix ni TUI |
@@ -194,7 +199,7 @@ de type, pas un abonnement silencieusement mort.
 | 1 | config, event bus, détection des providers | ✅ |
 | 2 | adaptateurs tier A et B, `jarvis send` | ✅ |
 | 3 | VAD, STT streaming, TTS streaming | ✅ |
-| 4 | TUI Textual, thème `iron`, raccourcis | ◻ |
+| 4 | TUI Textual, thème `iron`, raccourcis | ✅ |
 | 5 | permissions, fenêtre d'annulation, tier C | ◻ |
 | 6 | plugins, packaging Arch, PyPI | ◻ |
 
@@ -207,13 +212,16 @@ refusés en amont par leur compte — les deux messages sont relayés tels quels
 
 ```bash
 git clone https://github.com/<vous>/jarvis && cd jarvis
-uv sync
+uv sync --extra voice --extra ui
 
-uv run pytest                 # 158 tests, aucun réseau
+uv run pytest                 # 220 tests, aucun réseau
 uv run pytest -m integration  # contre les vrais binaires installés
 uv run ruff check src tests
 uv run mypy src tests         # strict
 ```
+
+Sans les extras, les tests vocaux et TUI se `skip` au lieu d'échouer — l'import
+est conditionnel, donc la suite reste verte sur une machine sans PortAudio.
 
 Les tests pilotent de **faux agents qui parlent les vrais protocoles**, capturés
 depuis les binaires installés — pas des mocks des hypothèses de l'adaptateur. Les

@@ -104,12 +104,14 @@ def start_cmd(
     config_file: Annotated[
         Path | None, typer.Option("--config", help="Alternate config file.")
     ] = None,
+    no_voice: Annotated[
+        bool, typer.Option("--no-voice", help="Text only: skip the microphone entirely.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would be launched, then stop.")
+    ] = False,
 ) -> None:
-    """Choose a provider for the current directory.
-
-    Selection works today; the interactive session arrives with the TUI in phase 4
-    (see docs/ROADMAP.md). Use ``jarvis send`` to drive a provider now.
-    """
+    """Pick a provider for the current directory and open the HUD."""
     cfg = _load(config_file)
     commands = {pid: pc.command for pid, pc in cfg.providers.items()}  # type: ignore[attr-defined]
     found = detect(commands=commands)
@@ -125,20 +127,24 @@ def start_cmd(
         raise typer.Exit(code=1) from exc
 
     spec = choice.provider.spec
-    typer.secho(f"\n{spec.name}", bold=True, nl=False)
-    typer.secho(f"  tier {spec.tier.value} ({spec.tier.label})", fg=typer.colors.BRIGHT_BLACK)
-    typer.echo(f"  {choice.provider.path}")
-    typer.echo(f"  cwd: {Path.cwd()}")
-    typer.echo(f"  would run: {' '.join([choice.provider.path.name, *spec.args])}")
-    typer.echo(f"  capabilities: {spec.capabilities.summary()}")
+    if dry_run:
+        typer.secho(f"\n{spec.name}", bold=True, nl=False)
+        typer.secho(
+            f"  tier {spec.tier.value} ({spec.tier.label})", fg=typer.colors.BRIGHT_BLACK
+        )
+        typer.echo(f"  {choice.provider.path}")
+        typer.echo(f"  cwd: {Path.cwd()}")
+        typer.echo(f"  would run: {' '.join([choice.provider.path.name, *spec.args])}")
+        typer.echo(f"  capabilities: {spec.capabilities.summary()}")
+        return
 
-    typer.secho(
-        "\nInteractive session lands with the TUI in phase 4. "
-        f'Meanwhile: jarvis send -p {spec.id} "..."',
-        fg=typer.colors.YELLOW,
-    )
-    typer.echo("Persist this choice with:")
-    typer.echo(f'  provider = "{spec.id}"   in {config_path()}')
+    try:
+        from jarvis.ui.tui import run
+    except ImportError as exc:
+        typer.secho(f"the HUD needs Textual: install jarvis[ui] ({exc})", fg=typer.colors.RED)
+        raise typer.Exit(code=1) from exc
+
+    run(choice.provider, cfg, voice=not no_voice)  # type: ignore[arg-type]
 
 
 @app.command("send")

@@ -79,18 +79,43 @@ documentés, donc sans réseau ni clé.
 `numpy` a été retiré des dépendances : les flux PCM bruts prennent des octets et
 le RMS du vumètre tient en une boucle.
 
-## Phase 4 — TUI
+## Phase 4 — TUI ✅
 
+- `core/manager.py` — une session : un provider, une boucle vocale, le bus entre
+  les deux. Écrit avant la TUI parce qu'une UI ne tient pas de provider
+  (ADR-0005), donc il se teste sans terminal.
 - `ui/tui.py` — split vertical, thème `iron` en `.tcss`.
-- `ui/widgets/` — état micro, vumètre, transcript, sortie provider, tool calls,
-  diff, permissions.
-- Raccourcis, dont la vérification des collisions de terminal annoncées en
-  ADR-0004 (`Ctrl+M`/`Enter`, `Ctrl+S`/XOFF) sur CachyOS.
+- `ui/widgets/` — état micro, vumètre, transcript, sortie provider, tool calls.
+  Le panneau de permissions reste en phase 5 : la demande est affichée et déjà
+  refusée en amont.
+- Raccourcis en données (`ui/keys.py`), dont la vérification des collisions de
+  terminal annoncées en ADR-0004 sur CachyOS.
 - Conversion ANSI → Rich pour la sortie tier C.
 
 Tests : pilote de test Textual, sans TTY réel.
 
+Collisions mesurées à travers un vrai `pty.fork()`, et le résultat diffère de la
+prédiction dans les deux sens :
+
+```
+octets envoyés :  \r    \x13    \x0d    \x1bOQ  \x1bOR
+touches reçues : enter  ctrl+s  enter    f2      f3
+```
+
+`Ctrl+M` est **inatteignable**, pas seulement ambigu : Textual résout `\r` en
+`enter`, donc une liaison `ctrl+m` ne se déclenche jamais. `Ctrl+S` **arrive** :
+Textual efface `IXON`/`IXOFF` sur le tty, donc XOFF n'atteint pas la discipline
+de ligne. Les alias `F2`/`F3` sont ce qui rend le mute et le micro réellement
+joignables, et `F3` reste utile parce qu'un multiplexeur peut réactiver le
+contrôle de flux en amont.
+
+`Ctrl+S` désarme sans démonter la session : la socket et le micro restent
+ouverts, le vumètre bouge encore, plus rien n'est téléversé — sinon chaque
+silence coûterait une reconnexion.
+
 **Démonstration** : `jarvis` — expérience complète, parole → agent → voix.
+Vérifié contre le vrai binaire Claude Code : la HUD affiche
+`Claude Code · ready` et rend la réponse dans le panneau de droite.
 
 ## Phase 5 — Frontière de confiance et tier C
 

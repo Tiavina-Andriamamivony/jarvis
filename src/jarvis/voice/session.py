@@ -62,6 +62,10 @@ class VoiceSession:
         self._tts = ElevenTts(voice=config.tts.voice, model=config.tts.model)
         self._speech = SentenceBuffer()
         self._muted = not config.tts.enabled
+        # Ctrl+S. Disarming keeps the socket and the microphone open but stops
+        # forwarding: tearing the session down and rebuilding it would cost a
+        # reconnection every time someone silences the room for a phone call.
+        self._armed = True
         self._tasks: list[asyncio.Task[None]] = []
 
     # -- input ------------------------------------------------------------- #
@@ -88,6 +92,10 @@ class VoiceSession:
         """Gate each frame through the VAD, forwarding only speech."""
         async for frame in self._mic.frames():
             self._bus.publish(AudioLevel(rms=rms(frame)))
+            if not self._armed:
+                # The vu-meter still moves, so it is visibly a mute and not a
+                # dead microphone. Nothing is uploaded and no utterance can end.
+                continue
             speaking = self._vad.state.value != "silence"
 
             for event in self._vad.push(frame):
@@ -109,6 +117,25 @@ class VoiceSession:
                 # Only speech crosses the network: silence is neither paid for
                 # nor uploaded (ADR-0003).
                 await self._stt.send_audio(frame)
+
+    @property
+    def armed(self) -> bool:
+        return self._armed
+
+    async def toggle_armed(self) -> bool:
+        """``Ctrl+S``. Returns the new state.
+
+        Disarming mid-sentence commits what was already captured rather than
+        abandoning it: the words crossed the network, and leaving the VAD in
+        SPEECH would prepend them to whatever is said after rearming.
+        """
+        self._armed = not self._armed
+        if not self._armed:
+            for event in self._vad.flush():
+                if event is not VadEvent.DISCARDED:
+                    self._bus.publish(VoiceStop())
+                await self._stt.commit()
+        return self._armed
 
     async def _transcript_loop(self) -> None:
         """Publish partials for display, finals for sending."""

@@ -1,0 +1,51 @@
+/* Theme "iron": black background, one accent, no chrome.
+ *
+ * A voice HUD is glanced at, not read. Everything here exists to make the two
+ * columns separable at a glance and to keep the eye on the moving parts -- the
+ * vu-meter on the left, the streaming answer on the right.
+ */
+
+Screen {
+    background: #0b0b0c;
+    color: #d6d6d6;
+    layers: base;
+}
+
+#panes {
+    height: 1fr;
+}
+
+.pane {
+    width: 1fr;
+    border: round #2a2a2e;
+    background: #0b0b0c;
+}
+
+.pane:focus-within {
+    border: round #6ea8fe;
+}
+
+.pane-title {
+    height: 1;
+    padding: 0 1;
+    color: #8a8a92;
+    text-style: bold;
+}
+
+#voice-pane {
+    max-width: 46;
+}
+
+#status {
+    height: 1;
+    padding: 0 1;
+    background: #131316;
+    color: #8a8a92;
+}
+
+#footer {
+    height: 1;
+    padding: 0 1;
+    background: #131316;
+    color: #6e6e76;
+}

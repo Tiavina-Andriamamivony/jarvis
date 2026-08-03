@@ -209,3 +209,28 @@ async def test_mute_silences_output_and_cuts_playback() -> None:
     assert await voice.toggle_mute() is False
     await voice.say("but this yes")
     assert tts.spoken == ["but this yes"]
+
+
+async def test_disarming_stops_uploading_but_keeps_the_session() -> None:
+    """Ctrl+S must not cost a reconnection: silence the room, keep the socket."""
+    voice, stt, _, seen = await session([tone()] * 30)
+    async with voice:
+        await asyncio.sleep(0.02)
+        assert await voice.toggle_armed() is False
+        sent_at_cut = len(stt.sent)
+        await asyncio.sleep(0.2)
+
+    # Nothing new crossed the network after the cut, yet the vu-meter kept
+    # moving -- a visible mute rather than a dead microphone.
+    assert len(stt.sent) == sent_at_cut
+    assert len(kinds(seen, AudioLevel)) == 30
+
+
+async def test_disarming_mid_sentence_commits_what_was_captured() -> None:
+    """Leaving the VAD in SPEECH would prepend those words to the next one."""
+    voice, stt, _, _ = await session([tone()] * 30)
+    async with voice:
+        await asyncio.sleep(0.05)  # speech is under way
+        await voice.toggle_armed()
+
+    assert stt.commits == 1
