@@ -22,6 +22,7 @@ from textual.widgets import Static
 from jarvis.core.config import Config
 from jarvis.core.events import (
     AudioLevel,
+    CommandSent,
     Event,
     EventBus,
     PermissionAnswer,
@@ -29,6 +30,8 @@ from jarvis.core.events import (
     ProviderError,
     ProviderOutput,
     ProviderState,
+    SendCancelled,
+    SendPending,
     ToolCall,
     TtsEnd,
     TtsStart,
@@ -142,6 +145,13 @@ class JarvisApp(App[None]):
                 self.transcript.final(event.text)
             else:
                 self.transcript.partial(event.text)
+        elif isinstance(event, SendPending):
+            self.transcript.pending(event.text, event.timeout_ms, destructive=event.destructive)
+        elif isinstance(event, SendCancelled):
+            self.transcript.clear_pending()
+            self.out.note("> not sent")
+        elif isinstance(event, CommandSent):
+            self.transcript.clear_pending()
         elif isinstance(event, ProviderOutput):
             self._output(event)
         elif isinstance(event, ToolCall):
@@ -220,8 +230,15 @@ class JarvisApp(App[None]):
         self.permission.choose(index - 1)
 
     def action_refuse(self) -> None:
-        """Esc. Refusing is never gated, locked panel or not."""
-        self.permission.decline()
+        """Esc: the one "no" key.
+
+        The panel comes first because it is modal -- if something is asking, that
+        is what Esc is answering. Otherwise it catches the sentence in flight.
+        """
+        if self.permission.decline():
+            return
+        if self._manager is not None:
+            self._manager.cancel_pending()
 
     # -- actions ------------------------------------------------------------------ #
 

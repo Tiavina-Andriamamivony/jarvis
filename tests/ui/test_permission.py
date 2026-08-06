@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 
 from jarvis.core.config import Config
-from jarvis.core.events import EventBus, PermissionAnswer, PermissionRequest
+from jarvis.core.events import (
+    CommandSent,
+    EventBus,
+    PermissionAnswer,
+    PermissionRequest,
+    SendPending,
+)
 from jarvis.core.risk import CONFIRM_WORD
 from jarvis.providers.registry import SPECS, DetectedProvider, Tier
 
@@ -27,6 +33,7 @@ class FakeManager:
         self.submitted: list[str] = []
         self.voice_error: str | None = None
         self.voice: Any = None
+        self.cancelled = False
 
     async def start(self, *, voice: bool = True) -> None:
         pass
@@ -36,6 +43,10 @@ class FakeManager:
 
     async def submit(self, text: str) -> None:
         self.submitted.append(text)
+
+    def cancel_pending(self) -> bool:
+        self.cancelled = True
+        return True
 
 
 def build() -> tuple[JarvisApp, EventBus, list[PermissionAnswer]]:
@@ -195,3 +206,62 @@ async def test_the_panel_is_hidden_until_something_asks() -> None:
         # A digit with no request on screen must not crash or answer.
         await pilot.press("1")
         await settle(pilot, bus)
+
+
+# -- the cancel window ------------------------------------------------------- #
+
+
+async def test_a_pending_sentence_is_shown_before_it_is_sent() -> None:
+    """ADR-0007: the transcript is displayed before it reaches the agent."""
+    app, bus, _ = build()
+    async with app.run_test() as pilot:
+        bus.publish(
+            SendPending(
+                provider_id="fake",
+                text="rm -rf /tmp/x",
+                timeout_ms=3000,
+                destructive=True,
+            )
+        )
+        await settle(pilot, bus)
+
+        assert app.transcript.pending_text == "rm -rf /tmp/x"
+
+
+async def test_escape_cancels_the_pending_sentence_when_no_panel_is_open() -> None:
+    app, bus, _ = build()
+    async with app.run_test() as pilot:
+        bus.publish(SendPending(provider_id="fake", text="oops", timeout_ms=3000))
+        await settle(pilot, bus)
+
+        await pilot.press("escape")
+        await settle(pilot, bus)
+
+        assert app._manager.cancelled is True  # type: ignore[union-attr]
+
+
+async def test_the_panel_wins_escape_over_the_window() -> None:
+    """Modal first: if something is asking, Esc is answering it."""
+    app, bus, answers = build()
+    async with app.run_test() as pilot:
+        bus.publish(SendPending(provider_id="fake", text="oops", timeout_ms=3000))
+        bus.publish(request())
+        await settle(pilot, bus)
+
+        await pilot.press("escape")
+        await settle(pilot, bus)
+
+        assert [a.option for a in answers] == [None]
+        assert app._manager.cancelled is False  # type: ignore[union-attr]
+
+
+async def test_sending_clears_the_window_display() -> None:
+    app, bus, _ = build()
+    async with app.run_test() as pilot:
+        bus.publish(SendPending(provider_id="fake", text="go", timeout_ms=3000))
+        await settle(pilot, bus)
+        assert app.transcript.pending_text == "go"
+
+        bus.publish(CommandSent(provider_id="fake", text="go"))
+        await settle(pilot, bus)
+        assert app.transcript.pending_text == ""

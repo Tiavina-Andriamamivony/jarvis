@@ -95,6 +95,28 @@ class AudioLevel(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class SendPending(Event):
+    """A transcript is about to be sent, and can still be caught.
+
+    The grace period ADR-0007 asks for: the sentence is shown *before* it
+    reaches the agent, because a transcript is a model's guess about ambient
+    noise and silence already sent it without anyone pressing anything.
+    """
+
+    provider_id: str
+    text: str
+    timeout_ms: int
+    destructive: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SendCancelled(Event):
+    provider_id: str
+    text: str
+    reason: str = "user"
+
+
+@dataclass(frozen=True, slots=True)
 class CommandSent(Event):
     """A human-confirmed prompt left for the provider (see ADR-0007)."""
 

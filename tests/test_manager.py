@@ -21,6 +21,8 @@ from jarvis.core.events import (
     ProviderError,
     ProviderOutput,
     ProviderState,
+    SendCancelled,
+    SendPending,
     SessionEnd,
     SessionStart,
     VoiceText,
@@ -113,7 +115,11 @@ def detected() -> DetectedProvider:
 
 
 async def manager(
-    *, provider: FakeProvider | None = None, voice: Any = None, start: bool = True
+    *,
+    provider: FakeProvider | None = None,
+    voice: Any = None,
+    start: bool = True,
+    config: Config | None = None,
 ) -> tuple[Manager, FakeProvider, Any, list[Event]]:
     bus = EventBus()
     seen: list[Event] = []
@@ -126,10 +132,21 @@ async def manager(
 
     prov = provider or FakeProvider()
     voice = voice if voice is not None else FakeVoice()
-    mgr = Manager(detected(), Config(), bus, cwd=Path("/tmp"), provider=prov, voice=voice)
+    mgr = Manager(
+        detected(),
+        config or Config(),
+        bus,
+        cwd=Path("/tmp"),
+        provider=prov,
+        voice=voice,
+    )
     if start:
         await mgr.start()
     return mgr, prov, voice, seen
+
+
+def with_window(ms: int) -> Config:
+    return Config.model_validate({"ui": {"confirm_timeout_ms": ms}})
 
 
 def kinds(events: list[Event], kind: type[Event]) -> list[Any]:
@@ -288,3 +305,133 @@ async def test_an_answer_nothing_was_waiting_for_is_said_out_loud() -> None:
 
     logs = [e.text for e in kinds(seen, ProviderOutput) if e.channel == "log"]
     assert any("too late" in text for text in logs)
+
+
+# -- the cancel window (ADR-0007) ------------------------------------------- #
+
+
+async def test_with_no_window_configured_speech_goes_straight_through() -> None:
+    """The grace period is opt-in: nobody gets a delay they did not ask for."""
+    mgr, prov, _, seen = await manager()
+    try:
+        await mgr.submit("read the file")
+        await mgr._bus.drain()
+    finally:
+        await mgr.stop()
+
+    assert prov.prompts == ["read the file"]
+    assert kinds(seen, SendPending) == []
+
+
+async def test_a_spoken_sentence_waits_for_the_window_before_it_is_sent() -> None:
+    mgr, prov, _, seen = await manager(config=with_window(120))
+    try:
+        await mgr.submit("read the file")
+        await mgr._bus.drain()
+        # Announced but not sent: this gap is the whole feature.
+        assert kinds(seen, SendPending)[0].text == "read the file"
+        assert prov.prompts == []
+
+        await asyncio.sleep(0.25)
+        assert prov.prompts == ["read the file"]
+    finally:
+        await mgr.stop()
+
+
+async def test_cancelling_inside_the_window_means_the_agent_never_sees_it() -> None:
+    mgr, prov, _, seen = await manager(config=with_window(500))
+    try:
+        await mgr.submit("rm the wrong thing")
+        await mgr._bus.drain()
+        assert mgr.cancel_pending() is True
+        await asyncio.sleep(0.1)
+        await mgr._bus.drain()
+    finally:
+        await mgr.stop()
+
+    assert prov.prompts == []
+    assert kinds(seen, SendCancelled)[0].text == "rm the wrong thing"
+    assert kinds(seen, CommandSent) == []
+
+
+async def test_typed_text_skips_the_window() -> None:
+    """Pressing Enter is already the confirmation the window exists to get."""
+    mgr, prov, _, seen = await manager(config=with_window(500))
+    try:
+        await mgr.submit("read the file", spoken=False)
+        await mgr._bus.drain()
+    finally:
+        await mgr.stop()
+
+    assert prov.prompts == ["read the file"]
+    assert kinds(seen, SendPending) == []
+
+
+async def test_typing_does_not_skip_the_destructive_floor() -> None:
+    """The floor is about what the sentence does, not about how it arrived."""
+    mgr, prov, _, seen = await manager()
+    try:
+        await mgr.submit("rm -rf /tmp/x", spoken=False)
+        await mgr._bus.drain()
+
+        assert kinds(seen, SendPending)[0].destructive is True
+        assert prov.prompts == []
+    finally:
+        await mgr.stop()
+
+
+async def test_a_destructive_sentence_gets_a_window_even_when_it_is_disabled() -> None:
+    """Turning off the delay is about typing speed, not consent to rm -rf."""
+    mgr, prov, _, seen = await manager()  # confirm_timeout_ms defaults to 0
+    try:
+        await mgr.submit("rm -rf /tmp/build")
+        await mgr._bus.drain()
+
+        pending = kinds(seen, SendPending)
+        assert pending[0].destructive is True
+        assert pending[0].timeout_ms >= 1000
+        assert prov.prompts == []
+        assert mgr.cancel_pending() is True
+    finally:
+        await mgr.stop()
+
+
+async def test_speaking_again_during_the_window_replaces_the_sentence() -> None:
+    """Correcting yourself is exactly why the window is there.
+
+    The misheard one must not also land: sending both would make the window
+    worse than useless, since the mistake still reaches the agent.
+    """
+    mgr, prov, _, _ = await manager(config=with_window(100))
+    try:
+        await mgr.submit("read the wong file")
+        await mgr.submit("read the wrong file")
+        await asyncio.sleep(0.3)
+    finally:
+        await mgr.stop()
+
+    assert prov.prompts == ["read the wrong file"]
+
+
+async def test_quitting_drops_a_sentence_still_in_its_window() -> None:
+    """Quitting is not how you approve something."""
+    mgr, prov, _, _ = await manager(config=with_window(500))
+    await mgr.submit("rm -rf /tmp/x")
+    await mgr.stop()
+    await asyncio.sleep(0.1)
+
+    assert prov.prompts == []
+
+
+async def test_cancel_vetoes_the_window_before_it_interrupts_a_turn() -> None:
+    """One key means "stop what is happening"; the window is what is happening."""
+    mgr, prov, _, _ = await manager(config=with_window(500))
+    try:
+        await mgr.submit("rm -rf /tmp/x")
+        await mgr.cancel()
+        await asyncio.sleep(0.1)
+    finally:
+        await mgr.stop()
+
+    assert prov.prompts == []
+    assert prov.cancels == 0  # nothing was running to interrupt
