@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from textual.app import App, ComposeResult
-from textual.binding import BindingType
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
@@ -24,6 +24,7 @@ from jarvis.core.events import (
     AudioLevel,
     Event,
     EventBus,
+    PermissionAnswer,
     PermissionRequest,
     ProviderError,
     ProviderOutput,
@@ -39,6 +40,7 @@ from jarvis.core.manager import Manager
 from jarvis.providers.registry import DetectedProvider
 from jarvis.ui import keys
 from jarvis.ui.widgets.mic_status import MicStatus
+from jarvis.ui.widgets.permission import Permission
 from jarvis.ui.widgets.provider_out import ProviderOut
 from jarvis.ui.widgets.transcript import Transcript
 
@@ -47,7 +49,17 @@ class JarvisApp(App[None]):
     """Two columns, one status line, one hint line."""
 
     CSS_PATH = "theme.tcss"
-    BINDINGS: ClassVar[list[BindingType]] = list(keys.bindings())
+    # The digits answer the permission panel and carry an argument, so they are
+    # not in `keys.py`: that list is triples, and the footer must not advertise
+    # keys that do nothing until a request is on screen.
+    BINDINGS: ClassVar[list[BindingType]] = [
+        *keys.bindings(),
+        *(
+            Binding(str(n), f"answer_permission({n})", f"option {n}", show=False)
+            for n in range(1, 10)
+        ),
+        Binding("escape", "refuse", "refuse", show=False),
+    ]
     # Ctrl+C must quit (spec). Textual binds it to its own palette by default.
     ENABLE_COMMAND_PALETTE = False
 
@@ -82,6 +94,7 @@ class JarvisApp(App[None]):
                 yield Transcript(id="transcript")
             with Vertical(id="provider-pane", classes="pane"):
                 yield Static(self._detected.name.upper(), classes="pane-title")
+                yield Permission(id="permission")
                 yield ProviderOut(id="output")
         yield Static("", id="status")
         yield Static(keys.footer(), id="footer")
@@ -134,9 +147,10 @@ class JarvisApp(App[None]):
         elif isinstance(event, ToolCall):
             self.out.tool(event.tool, event.status, event.detail)
         elif isinstance(event, PermissionRequest):
-            # ADR-0007: Jarvis never answers for you. The panel lands in phase 5;
-            # until then the request is shown, and the adapter has declined it.
-            self.out.error(f"! permission declined: {event.description}")
+            # ADR-0007: shown, never answered here. The panel waits for a human,
+            # and the adapter's own timeout expires into a refusal.
+            self.permission.ask(event)
+            self.out.note(f"? permission requested: {event.description}")
         elif isinstance(event, ProviderError):
             self.out.error(event.message)
         elif isinstance(event, ProviderState):
@@ -184,6 +198,30 @@ class JarvisApp(App[None]):
     @property
     def out(self) -> ProviderOut:
         return self.query_one("#output", ProviderOut)
+
+    @property
+    def permission(self) -> Permission:
+        return self.query_one("#permission", Permission)
+
+    # -- the trust boundary --------------------------------------------------- #
+
+    def on_permission_decided(self, event: Permission.Decided) -> None:
+        """Publish the decision; the manager routes it to whichever tier asked."""
+        self._bus.publish(
+            PermissionAnswer(
+                provider_id=self._detected.spec.id,
+                request_id=event.request_id,
+                option=event.option,
+            )
+        )
+        self.out.note(f"> permission {event.option or 'refused'}")
+
+    def action_answer_permission(self, index: int) -> None:
+        self.permission.choose(index - 1)
+
+    def action_refuse(self) -> None:
+        """Esc. Refusing is never gated, locked panel or not."""
+        self.permission.decline()
 
     # -- actions ------------------------------------------------------------------ #
 

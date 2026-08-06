@@ -161,8 +161,12 @@ async def test_an_error_is_shown_in_the_provider_pane() -> None:
         assert "agent died" in app.out.text
 
 
-async def test_a_permission_request_is_shown_never_answered() -> None:
-    """ADR-0007: Jarvis does not consent on your behalf."""
+async def test_a_permission_request_opens_the_panel_and_is_logged() -> None:
+    """ADR-0007: Jarvis does not consent on your behalf.
+
+    What the panel then does with it is pinned in tests/ui/test_permission.py;
+    here it is only that the event reaches both surfaces.
+    """
     app, _, bus = build()
     async with app.run_test() as pilot:
         bus.publish(
@@ -170,7 +174,7 @@ async def test_a_permission_request_is_shown_never_answered() -> None:
         )
         await settle(pilot, bus)
         assert "rm -rf /tmp/x" in app.out.text
-        assert "declined" in app.out.text
+        assert app.permission.request is not None
 
 
 async def test_mute_toggles_the_voice_not_the_widget_alone() -> None:
