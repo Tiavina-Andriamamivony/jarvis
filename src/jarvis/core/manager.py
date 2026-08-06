@@ -25,6 +25,7 @@ from jarvis.core.events import (
     CommandSent,
     Event,
     EventBus,
+    PermissionAnswer,
     ProviderError,
     ProviderOutput,
     ProviderState,
@@ -87,7 +88,7 @@ class Manager:
         await self._provider.start()
         self._bus.publish(SessionStart(provider_id=self._provider.id, cwd=str(self._cwd)))
         self._reader = asyncio.create_task(self._read_provider(), name="manager:provider")
-        self._bus.subscribe(VoiceText, handler=self._on_event, name="manager")
+        self._bus.subscribe(VoiceText, PermissionAnswer, handler=self._on_event, name="manager")
 
         if voice:
             await self._start_voice()
@@ -134,6 +135,26 @@ class Manager:
         """Bus subscriber. Only committed transcripts reach an agent (ADR-0007)."""
         if isinstance(event, VoiceText) and event.is_final:
             await self.submit(event.text)
+        elif isinstance(event, PermissionAnswer):
+            await self._answer_permission(event)
+
+    async def _answer_permission(self, event: PermissionAnswer) -> None:
+        """Relay the human's decision to the adapter that asked.
+
+        The UI publishes rather than calling the provider, so the panel does not
+        have to know which tier is running (ADR-0005).
+        """
+        delivered = await self._provider.answer_permission(event.request_id, event.option)
+        if not delivered:
+            # Late or duplicate. Said out loud because the panel has closed by
+            # now and silence would read as consent.
+            self._bus.publish(
+                ProviderOutput(
+                    provider_id="jarvis",
+                    text="[permission answer arrived too late: the request already expired]",
+                    channel="log",
+                )
+            )
 
     async def submit(self, text: str) -> None:
         """Send ``text`` to the agent, or hold it until the current turn ends.

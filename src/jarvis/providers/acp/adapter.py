@@ -26,6 +26,7 @@ from jarvis.core.events import (
     ToolCall,
 )
 from jarvis.core.executor import Executor, ProcessExited
+from jarvis.core.risk import is_destructive
 from jarvis.providers.acp.protocol import (
     PROTOCOL_VERSION,
     Connection,
@@ -41,6 +42,10 @@ from jarvis.providers.registry import DetectedProvider
 logger = logging.getLogger(__name__)
 
 HANDSHAKE_TIMEOUT_S = 60.0
+
+# Long enough to read a diff and think, short enough that an agent is not left
+# blocked forever on a user who walked away. Expiring declines.
+PERMISSION_TIMEOUT_S = 300.0
 
 # What Jarvis can do for the agent. Only claimed where it is actually implemented:
 # over-claiming would make the agent call a method we cannot answer.
@@ -65,6 +70,10 @@ class AcpProvider(BaseProvider):
         self._agent_info: dict[str, Any] = {}
         self._agent_capabilities: dict[str, Any] = {}
         self._turn: asyncio.Task[None] | None = None
+        # One entry per unanswered permission request. Two structures because the
+        # task owns the timeout and the future carries the answer in.
+        self._pending_permissions: dict[str, asyncio.Task[None]] = {}
+        self._permission_answers: dict[str, asyncio.Future[str | None]] = {}
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -138,6 +147,14 @@ class AcpProvider(BaseProvider):
         self._session_id = session_id
 
     async def stop(self) -> None:
+        # Before the connection goes: each one declines on its way out, so the
+        # agent gets an answer rather than a dead socket.
+        for task in list(self._pending_permissions.values()):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._pending_permissions.clear()
+
         if self._turn is not None:
             self._turn.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -280,39 +297,15 @@ class AcpProvider(BaseProvider):
                 )
 
     async def _on_request(self, message: Request) -> None:
-        """Answer a request the agent makes of us.
-
-        Permission requests are surfaced, never auto-approved: Jarvis is an
-        interface, not an authority (ADR-0007). Until the TUI can ask, the safe
-        answer is to decline rather than to guess.
-        """
+        """Answer a request the agent makes of us."""
         method = message.method
 
         if method == "session/request_permission":
-            options = message.params.get("options")
-            labels = (
-                tuple(
-                    str(o.get("name", o.get("optionId", "?")))
-                    for o in options
-                    if isinstance(o, dict)
-                )
-                if isinstance(options, list)
-                else ()
+            # Not awaited: the answer arrives on stdin, and this coroutine is the
+            # read loop. Blocking here would deadlock the connection it needs.
+            self._pending_permissions[str(message.id)] = asyncio.create_task(
+                self._ask_permission(message), name=f"acp:{self.id}:perm"
             )
-            tool = message.params.get("toolCall")
-            description = ""
-            if isinstance(tool, dict):
-                description = str(tool.get("title") or tool.get("rawInput") or "")
-            self._emit(
-                PermissionRequest(
-                    provider_id=self.id,
-                    request_id=str(message.id),
-                    description=description or "provider requested permission",
-                    options=labels,
-                )
-            )
-            # No interactive surface yet, so refuse rather than assume consent.
-            await self._conn.respond(message.id, {"outcome": {"outcome": "cancelled"}})
             return
 
         if method == "fs/read_text_file":
@@ -324,6 +317,89 @@ class AcpProvider(BaseProvider):
             return
 
         await self._conn.respond_error(message.id, -32601, f"method not supported: {method}")
+
+    # -- permissions ------------------------------------------------------- #
+
+    async def _ask_permission(self, message: Request) -> None:
+        """Surface the request, wait for a human, and relay the answer.
+
+        Never auto-approved: Jarvis is an interface, not an authority (ADR-0007).
+        A timeout or a closed session declines, so losing the UI can only ever
+        make the outcome safer.
+        """
+        request_id = str(message.id)
+        options = message.params.get("options")
+        raw = [o for o in options if isinstance(o, dict)] if isinstance(options, list) else []
+        # Keyed by label because that is what the UI shows and answers with; the
+        # optionId is what ACP wants back, and only this adapter should know it.
+        by_label = {str(o.get("name") or o.get("optionId") or "?"): o for o in raw}
+
+        tool = message.params.get("toolCall")
+        description = ""
+        if isinstance(tool, dict):
+            description = str(tool.get("title") or tool.get("rawInput") or "")
+        description = description or "provider requested permission"
+
+        answer: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._permission_answers[request_id] = answer
+
+        self._emit(
+            PermissionRequest(
+                provider_id=self.id,
+                request_id=request_id,
+                description=description,
+                options=tuple(by_label),
+                destructive=is_destructive(description),
+            )
+        )
+
+        try:
+            chosen = await asyncio.wait_for(answer, PERMISSION_TIMEOUT_S)
+        except TimeoutError:
+            chosen = None
+            self._emit(
+                ProviderOutput(
+                    provider_id=self.id,
+                    text=f"[permission timed out after {PERMISSION_TIMEOUT_S:.0f}s: declined]",
+                    channel="log",
+                )
+            )
+        except asyncio.CancelledError:
+            # The session is going away. Decline on the way out if the socket is
+            # still there, so the agent is not left waiting on a dead client.
+            with contextlib.suppress(Exception):
+                await self._respond_permission(message.id, None, {})
+            raise
+        finally:
+            self._permission_answers.pop(request_id, None)
+            self._pending_permissions.pop(request_id, None)
+
+        await self._respond_permission(message.id, chosen, by_label)
+
+    async def _respond_permission(
+        self,
+        request_id: int,
+        chosen: str | None,
+        by_label: dict[str, dict[str, Any]],
+    ) -> None:
+        option = by_label.get(chosen or "")
+        option_id = option.get("optionId") if option else None
+        if chosen is None or not isinstance(option_id, str):
+            # Unknown label included: answering with a guess would be consenting
+            # to something nobody chose.
+            outcome: dict[str, Any] = {"outcome": "cancelled"}
+        else:
+            outcome = {"outcome": "selected", "optionId": option_id}
+        with contextlib.suppress(ProcessExited):
+            await self._conn.respond(request_id, {"outcome": outcome})
+
+    async def answer_permission(self, request_id: str, option: str | None) -> bool:
+        """Deliver a human decision. Returns whether anything was waiting."""
+        future = self._permission_answers.get(request_id)
+        if future is None or future.done():
+            return False
+        future.set_result(option)
+        return True
 
     async def _read_text_file(self, message: Request) -> None:
         raw = message.params.get("path")

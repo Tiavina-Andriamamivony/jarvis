@@ -139,6 +139,24 @@ class PermissionRequest(Event):
     request_id: str
     description: str
     options: tuple[str, ...] = ()
+    # Set when the description matches a destructive pattern. The panel then
+    # demands a distinct word instead of a keypress, because "yes" is exactly
+    # what a passing conversation produces (ADR-0007).
+    destructive: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionAnswer(Event):
+    """The human's decision, travelling back down to the adapter.
+
+    On the bus like everything else: the UI must not reach into a provider to
+    answer, or the panel could only ever exist in this one UI (ADR-0005).
+    """
+
+    provider_id: str
+    request_id: str
+    option: str | None  # None declines
+    reason: str = "user"
 
 
 # --------------------------------------------------------------------------- #

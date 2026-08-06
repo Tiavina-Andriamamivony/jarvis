@@ -17,6 +17,7 @@ from jarvis.core.events import (
     CommandSent,
     Event,
     EventBus,
+    PermissionAnswer,
     ProviderError,
     ProviderOutput,
     ProviderState,
@@ -32,12 +33,14 @@ from jarvis.providers.registry import SPECS, DetectedProvider, Tier
 class FakeProvider:
     """Answers each prompt with two chunks, then goes back to READY."""
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, deliver_answers: bool = True) -> None:
         self.prompts: list[str] = []
         self.cancels = 0
         self.started = False
         self.stopped = False
+        self.answers: list[tuple[str, str | None]] = []
         self._fail = fail
+        self._deliver_answers = deliver_answers
         self._queue: asyncio.Queue[Event | None] = asyncio.Queue()
 
     @property
@@ -75,6 +78,10 @@ class FakeProvider:
 
     async def cancel(self) -> None:
         self.cancels += 1
+
+    async def answer_permission(self, request_id: str, option: str | None) -> bool:
+        self.answers.append((request_id, option))
+        return self._deliver_answers
 
 
 class FakeVoice:
@@ -254,3 +261,30 @@ async def test_stopping_stops_both_halves() -> None:
     await mgr.stop()
 
     assert (prov.stopped, voice.stopped) == (True, True)
+
+
+async def test_a_permission_answer_reaches_the_provider_through_the_bus() -> None:
+    """The UI publishes; it must not reach into the adapter itself (ADR-0005)."""
+    mgr, prov, _, _ = await manager()
+    try:
+        mgr._bus.publish(
+            PermissionAnswer(provider_id="fake", request_id="9001", option="Allow")
+        )
+        await mgr._bus.drain()
+    finally:
+        await mgr.stop()
+
+    assert prov.answers == [("9001", "Allow")]
+
+
+async def test_an_answer_nothing_was_waiting_for_is_said_out_loud() -> None:
+    """The panel has closed by then, so silence would read as consent."""
+    mgr, _, _, seen = await manager(provider=FakeProvider(deliver_answers=False))
+    try:
+        mgr._bus.publish(PermissionAnswer(provider_id="fake", request_id="dead", option=None))
+        await mgr._bus.drain()
+    finally:
+        await mgr.stop()
+
+    logs = [e.text for e in kinds(seen, ProviderOutput) if e.channel == "log"]
+    assert any("too late" in text for text in logs)

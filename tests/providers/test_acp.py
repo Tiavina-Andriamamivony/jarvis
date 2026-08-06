@@ -19,6 +19,7 @@ from jarvis.core.events import (
     ProviderOutput,
     ToolCall,
 )
+from jarvis.providers.acp import adapter
 from jarvis.providers.acp.adapter import AcpProvider
 from jarvis.providers.base import ProviderFailure, State
 from jarvis.providers.registry import ACP_CAPS, DetectedProvider, ProviderSpec, Tier
@@ -125,23 +126,92 @@ async def test_banner_lines_on_stdout_are_ignored() -> None:
         await prov.stop()
 
 
-async def test_permission_request_is_surfaced_and_refused() -> None:
-    """ADR-0007: never auto-approve. With no UI to ask, decline."""
+async def _permission_round_trip(option: str | None) -> list[Event]:
+    """Run the permission mode, answering with ``option`` when asked."""
     prov = provider("permission")
     try:
         await asyncio.wait_for(prov.start(), timeout=30)
         await prov.send_prompt("delete everything")
-        events = await collect(prov, 2)
+
+        events: list[Event] = []
+        answered = False
+
+        async def _read() -> None:
+            nonlocal answered
+            async for event in prov.stream():
+                events.append(event)
+                if isinstance(event, PermissionRequest) and not answered:
+                    answered = True
+                    assert await prov.answer_permission(event.request_id, option)
+                # The agent echoes the outcome as prose once we have answered.
+                elif answered and isinstance(event, ProviderOutput) and "outcome" in event.text:
+                    return
+
+        await asyncio.wait_for(_read(), timeout=30)
+        return events
     finally:
         await prov.stop()
+
+
+async def test_a_permission_request_is_surfaced_before_anything_is_answered() -> None:
+    """ADR-0007: the request reaches the human; Jarvis never decides."""
+    events = await _permission_round_trip("Reject")
 
     asked = [e for e in events if isinstance(e, PermissionRequest)]
     assert len(asked) == 1
     assert "rm -rf" in asked[0].description
     assert asked[0].options == ("Allow", "Reject")
-    # The agent echoes back what we answered: it must not be an approval.
+    # The tripwire fired, so the panel will demand the distinct word.
+    assert asked[0].destructive is True
+
+
+async def test_the_chosen_option_reaches_the_agent() -> None:
+    """The net gain of tier A: a structured decision point, actually answered."""
+    events = await _permission_round_trip("Allow")
+    outcome = text_of(events)
+    assert "selected" in outcome
+    assert "allow" in outcome.lower()
+
+
+async def test_declining_sends_cancelled_not_a_selection() -> None:
+    events = await _permission_round_trip(None)
     assert "cancelled" in text_of(events)
-    assert "allow" not in text_of(events).lower()
+    assert "selected" not in text_of(events)
+
+
+async def test_an_unknown_option_declines_rather_than_guessing() -> None:
+    """Answering with a label the agent never offered would be inventing consent."""
+    events = await _permission_round_trip("Delete everything twice")
+    assert "cancelled" in text_of(events)
+
+
+async def test_an_unanswered_request_expires_into_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Walking away must decline, never approve: silence is not consent."""
+    monkeypatch.setattr(adapter, "PERMISSION_TIMEOUT_S", 0.2)
+    prov = provider("permission")
+    try:
+        await asyncio.wait_for(prov.start(), timeout=30)
+        await prov.send_prompt("delete everything")
+        events = await collect(prov, 3, timeout=30)
+    finally:
+        await prov.stop()
+
+    assert "timed out" in text_of(events, "log")
+    # The agent echoes what we answered, so this is the refusal as it saw it.
+    outcome = text_of(events)
+    assert "cancelled" in outcome
+    assert "selected" not in outcome
+
+
+async def test_a_late_answer_is_reported_as_not_delivered() -> None:
+    prov = provider("permission")
+    try:
+        await asyncio.wait_for(prov.start(), timeout=30)
+        assert await prov.answer_permission("9001", "Allow") is False
+    finally:
+        await prov.stop()
 
 
 async def test_file_read_callback_is_served(tmp_path: Path) -> None:

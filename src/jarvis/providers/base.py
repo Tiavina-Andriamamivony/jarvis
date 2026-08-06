@@ -71,6 +71,14 @@ class Provider(Protocol):
         """Interrupt the current turn, keeping the session alive where possible."""
         ...
 
+    async def answer_permission(self, request_id: str, option: str | None) -> bool:
+        """Relay a human decision. ``None`` declines.
+
+        Returns whether a request was actually waiting: a late answer to an
+        already-expired request must not look like it took effect.
+        """
+        ...
+
 
 class BaseProvider:
     """Shared plumbing: identity, state tracking and an output queue.
@@ -123,6 +131,16 @@ class BaseProvider:
 
     def _close_stream(self) -> None:
         self._events.close()
+
+    # -- permissions -------------------------------------------------------- #
+
+    async def answer_permission(self, request_id: str, option: str | None) -> bool:
+        """No structured permission point on this transport, so nothing to answer.
+
+        Only tier A has one (ADR-0007 calls it the net gain of ACP). Tier B and C
+        agents prompt inside their own output, where the answer is just text.
+        """
+        return False
 
 
 class AsyncQueue:
