@@ -127,9 +127,7 @@ def test_a_source_install_without_git_only_reinstalls(data_home: Path, tmp_path:
 
     plan = update.detect()
 
-    assert plan.commands == (
-        ("uv", "tool", "install", "--reinstall", str(source)),
-    )
+    assert plan.commands == (("uv", "tool", "install", "--reinstall", str(source)),)
 
 
 def test_a_distro_package_is_reported_never_touched(
