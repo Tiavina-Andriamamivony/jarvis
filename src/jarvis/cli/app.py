@@ -538,6 +538,61 @@ def config_cmd(
     typer.echo(cfg.model_dump_json(indent=2))  # type: ignore[attr-defined]
 
 
+@app.command("update")
+def update_cmd(
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Do not ask before running the plan.")
+    ] = False,
+    check: Annotated[
+        bool, typer.Option("--check", help="Show how it would update, then stop.")
+    ] = False,
+) -> None:
+    """Update Jarvis using whichever installer put it here."""
+    from jarvis.core import update
+
+    plan = update.detect()
+
+    typer.secho("Update", bold=True)
+    typer.echo(f"  installed via  {plan.method}")
+    typer.echo(f"  current        {__version__}")
+    if plan.source is not None:
+        typer.echo(f"  source         {plan.source}")
+    for warning in plan.warnings:
+        typer.secho(f"  ! {warning}", fg=typer.colors.YELLOW)
+
+    if not plan.possible:
+        typer.echo()
+        typer.secho(plan.manual, fg=typer.colors.YELLOW)
+        # Not an error: a distro-managed install is a valid way to have Jarvis,
+        # it just is not ours to touch.
+        raise typer.Exit()
+
+    typer.echo()
+    for command in plan.commands:
+        typer.secho(f"  $ {' '.join(command)}", fg=typer.colors.BRIGHT_BLACK)
+
+    if check:
+        raise typer.Exit()
+
+    typer.echo()
+    if not yes and not typer.confirm("Run this?", default=True):
+        raise typer.Exit()
+
+    for command in plan.commands:
+        code = update.run(command)
+        if code != 0:
+            typer.secho(f"\nfailed: {' '.join(command)} (exit {code})", fg=typer.colors.RED)
+            raise typer.Exit(code=code)
+
+    after = update.installed_version()
+    typer.echo()
+    if after and after != __version__:
+        typer.secho(f"Updated {__version__} -> {after}.", fg=typer.colors.GREEN)
+    else:
+        # Same version is the normal outcome of a no-op update, not a failure.
+        typer.secho(f"Up to date ({after or __version__}).", fg=typer.colors.GREEN)
+
+
 @app.command("doctor")
 def doctor_cmd(
     config_file: Annotated[
