@@ -114,6 +114,13 @@ class VadSettings:
     silence_ms: int = 700
     # Speech shorter than this never becomes a prompt.
     min_speech_ms: int = 250
+    # Consecutive speech frames needed to leave SILENCE. A single frame of
+    # noise must not open an utterance, or a fan clicking becomes a prompt.
+    onset_ms: int = 40
+    # Speech frames tolerated inside TRAILING without resetting the silence
+    # clock. A burst of noise mid-pause must not keep a finished sentence open
+    # for another silence window.
+    trailing_tolerance_ms: int = 40
 
     @property
     def frame_bytes(self) -> int:
@@ -128,6 +135,14 @@ class VadSettings:
     def min_speech_frames(self) -> int:
         return max(1, round(self.min_speech_ms / self.frame_ms))
 
+    @property
+    def onset_frames(self) -> int:
+        return max(1, round(self.onset_ms / self.frame_ms))
+
+    @property
+    def trailing_tolerance_frames(self) -> int:
+        return max(0, round(self.trailing_tolerance_ms / self.frame_ms))
+
 
 class VadMachine:
     """``SILENCE -> SPEECH -> TRAILING -> COMMIT``, one frame at a time.
@@ -139,6 +154,11 @@ class VadMachine:
     A frame that resumes speech during TRAILING returns to SPEECH rather than
     committing, which is the difference between hearing one sentence and hearing
     each of its clauses as a separate prompt.
+
+    Both transitions carry hysteresis, because a noisy room makes a single frame
+    untrustworthy in either direction: SPEECH needs several consecutive frames,
+    and once TRAILING has started, a few stray frames of noise no longer reopen
+    the sentence -- only sustained speech does.
     """
 
     def __init__(
@@ -151,6 +171,8 @@ class VadMachine:
         self._state = VoiceState.SILENCE
         self._speech_frames = 0
         self._silence_frames = 0
+        self._onset_frames = 0
+        self._resume_frames = 0
 
     @property
     def state(self) -> VoiceState:
@@ -170,10 +192,14 @@ class VadMachine:
 
         if self._state is VoiceState.SILENCE:
             if speaking:
-                self._state = VoiceState.SPEECH
-                self._speech_frames = 1
-                self._silence_frames = 0
-                yield VadEvent.STARTED
+                self._onset_frames += 1
+                if self._onset_frames >= self._settings.onset_frames:
+                    self._state = VoiceState.SPEECH
+                    self._speech_frames = self._onset_frames
+                    self._onset_frames = 0
+                    yield VadEvent.STARTED
+            else:
+                self._onset_frames = 0
             return
 
         if self._state is VoiceState.SPEECH:
@@ -182,15 +208,23 @@ class VadMachine:
             else:
                 self._state = VoiceState.TRAILING
                 self._silence_frames = 1
+                self._resume_frames = 0
             return
 
         # TRAILING
         if speaking:
-            self._state = VoiceState.SPEECH
-            self._speech_frames += 1
-            self._silence_frames = 0
+            # A stray noisy frame must not reopen the sentence: tolerate up to
+            # the configured run of them before treating it as real speech. The
+            # silence clock keeps its place meanwhile.
+            self._resume_frames += 1
+            if self._resume_frames > self._settings.trailing_tolerance_frames:
+                self._state = VoiceState.SPEECH
+                self._speech_frames += self._resume_frames
+                self._resume_frames = 0
+                self._silence_frames = 0
             return
 
+        self._resume_frames = 0
         self._silence_frames += 1
         if self._silence_frames >= self._settings.silence_frames:
             yield self._finish()
@@ -205,4 +239,6 @@ class VadMachine:
         self._state = VoiceState.SILENCE
         self._speech_frames = 0
         self._silence_frames = 0
+        self._onset_frames = 0
+        self._resume_frames = 0
         return VadEvent.COMMIT if long_enough else VadEvent.DISCARDED

@@ -61,6 +61,42 @@ def test_speech_then_silence_commits_once() -> None:
     assert vad.state is VoiceState.SILENCE
 
 
+def test_a_single_noise_frame_does_not_start_an_utterance() -> None:
+    """One frame classified as speech must not open one: a fan click would."""
+    vad = machine()
+    assert feed(vad, [quiet()] * 5 + [tone()] * 1 + [quiet()] * 30) == []
+    assert vad.state is VoiceState.SILENCE
+
+
+def test_onset_needs_consecutive_frames_not_a_total() -> None:
+    """Alternating noise must never accumulate into an utterance."""
+    vad = machine()
+    assert feed(vad, [tone(), quiet()] * 20) == []
+    assert vad.state is VoiceState.SILENCE
+
+
+def test_a_noise_burst_mid_pause_does_not_reset_the_silence_clock() -> None:
+    """The whole point of trailing tolerance: a stray frame of noise must not
+    keep a finished sentence open for another silence window.
+
+    8 quiet frames then a noisy one then 3 more: the 8 already counted. Without
+    the tolerance the noise would send the machine back to SPEECH and the 3
+    trailing frames would not reach the threshold.
+    """
+    vad = machine()
+    frames = [tone()] * 10 + [quiet()] * 8 + [tone()] * 1 + [quiet()] * 3
+    assert feed(vad, frames) == [VadEvent.STARTED, VadEvent.COMMIT]
+
+
+def test_sustained_resumption_after_a_pause_reopens_the_sentence() -> None:
+    """A pause short of the threshold followed by real speech is one sentence;
+    the resumed speech must not be committed by the pre-pause silence."""
+    vad = machine()
+    frames = [tone()] * 10 + [quiet()] * 6 + [tone()] * 10 + [quiet()] * 5
+    assert feed(vad, frames) == [VadEvent.STARTED]
+    assert vad.state is VoiceState.TRAILING
+
+
 def test_a_pause_mid_sentence_does_not_split_it() -> None:
     """The whole point of trailing silence: one sentence, one prompt.
 
@@ -110,6 +146,8 @@ def test_frame_geometry_matches_the_configured_timings() -> None:
     settings = VadSettings(frame_ms=20, sample_rate=16_000, silence_ms=700)
     assert settings.frame_bytes == 640  # 320 samples * 2 bytes
     assert settings.silence_frames == 35
+    assert settings.onset_frames == 2
+    assert settings.trailing_tolerance_frames == 2
 
 
 def test_rms_reads_zero_on_silence_and_scales_with_volume() -> None:

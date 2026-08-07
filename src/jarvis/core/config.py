@@ -52,6 +52,13 @@ class VadConfig(_Base):
     silence_ms: int = Field(default=700, ge=200, le=5000)
     # Speech shorter than this is treated as a cough or a door, not a prompt.
     min_speech_ms: int = Field(default=250, ge=0, le=5000)
+    # Consecutive speech frames needed to start an utterance, so one frame of
+    # noise cannot open one.
+    onset_ms: int = Field(default=40, ge=0, le=1000)
+    # Speech frames tolerated inside the trailing window without resetting the
+    # silence clock, so a noise burst mid-pause does not keep a finished
+    # sentence open.
+    trailing_tolerance_ms: int = Field(default=40, ge=0, le=1000)
 
 
 class AudioConfig(_Base):

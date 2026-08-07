@@ -51,6 +51,8 @@ class VoiceSession:
                 sample_rate=config.audio.sample_rate,
                 silence_ms=config.vad.silence_ms,
                 min_speech_ms=config.vad.min_speech_ms,
+                onset_ms=config.vad.onset_ms,
+                trailing_tolerance_ms=config.vad.trailing_tolerance_ms,
             ),
             load_strategy(config.vad.aggressiveness),
         )
