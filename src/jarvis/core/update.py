@@ -67,19 +67,43 @@ def _extras(requirement: dict[str, object]) -> tuple[str, ...]:
     return tuple(str(e) for e in raw) if isinstance(raw, list) else ()
 
 
-def _git_dirty(repo: Path) -> bool:
-    """Whether the working tree has changes a pull would fight with."""
+def _git(repo: Path, *args: str) -> str | None:
+    """Run a read-only git command, or None if git could not answer."""
     try:
         done = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain"],
+            ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return bool(done.stdout.strip())
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _pull_blocker(repo: Path) -> str | None:
+    """Why a fast-forward pull would fail, or None if it should work.
+
+    Checked up front rather than discovered halfway through: the pull is the
+    first of two steps, so failing there aborts the reinstall too, and a message
+    at the end is worse than one before anything ran.
+    """
+    if _git(repo, "status", "--porcelain"):
+        # Pulling onto local edits is how someone loses them to a conflict they
+        # did not ask for.
+        return "has uncommitted changes"
+
+    counts = _git(repo, "rev-list", "--count", "--left-right", "@{u}...HEAD")
+    if counts is None:
+        return "has no upstream branch"
+    behind, _, ahead = counts.partition("\t")
+    if behind.strip() != "0" and ahead.strip() != "0":
+        # Reconciling is a rebase or a merge, and which one is the user's call.
+        return (
+            f"has diverged from its upstream ({ahead.strip()} ahead, {behind.strip()} behind)"
+        )
+    return None
 
 
 def _uv_plan(receipt: dict[str, object]) -> Plan:
@@ -109,11 +133,12 @@ def _uv_plan(receipt: dict[str, object]) -> Plan:
         ("git", "-C", str(source), "pull", "--ff-only"),
         reinstall,
     )
-    if _git_dirty(source):
+    blocker = _pull_blocker(source)
+    if blocker:
         # Pulling onto local edits is how someone loses them to a conflict they
         # did not ask for. Reinstall what is already there instead.
         commands = (reinstall,)
-        warnings = (f"{source} has uncommitted changes: skipping the pull",)
+        warnings = (f"{source} {blocker}: skipping the pull",)
 
     return Plan(
         method="uv tool (git checkout)",
