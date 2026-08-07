@@ -9,8 +9,11 @@ from __future__ import annotations
 import math
 import struct
 
+import pytest
+
 from jarvis.voice.vad import (
     EnergyVad,
+    NoiseFloor,
     VadEvent,
     VadMachine,
     VadSettings,
@@ -46,6 +49,13 @@ def machine() -> VadMachine:
 
 def feed(vad: VadMachine, frames: list[bytes]) -> list[VadEvent]:
     return [event for frame in frames for event in vad.push(frame)]
+
+
+class AlwaysSpeech:
+    """A VAD that never met a frame it did not like: isolates the floor."""
+
+    def is_speech(self, frame: bytes, sample_rate: int) -> bool:
+        return True
 
 
 def test_silence_alone_never_commits() -> None:
@@ -155,3 +165,36 @@ def test_rms_reads_zero_on_silence_and_scales_with_volume() -> None:
     assert rms(tone(0.8)) > rms(tone(0.2)) > 0.0
     # Short or empty buffers must not divide by zero.
     assert rms(b"") == 0.0
+
+
+# -- noise floor ------------------------------------------------------------- #
+
+
+def test_noise_floor_follows_the_room_and_ignores_a_loud_frame() -> None:
+    floor = NoiseFloor(window_frames=10, margin=0.02)
+    for _ in range(10):
+        floor.observe(0.05)
+    assert floor.level == pytest.approx(0.05)
+    assert floor.blocks(0.04)
+    assert not floor.blocks(0.09)
+    # A loud frame is above the cap: never learned, never gated.
+    floor.observe(0.3)
+    assert floor.level == pytest.approx(0.05)
+
+
+def test_noise_floor_keeps_a_steady_hum_from_triggering() -> None:
+    """A room that never falls below its hum must not open an utterance."""
+    vad = VadMachine(SETTINGS, AlwaysSpeech(), noise_floor=True)
+    assert feed(vad, [tone(0.1)] * 60) == []  # RMS ~0.07: the hum
+    assert vad.state is VoiceState.SILENCE
+
+
+def test_the_same_hum_triggers_without_the_floor() -> None:
+    """Isolates the floor: with it off, the 'speech' is all there is."""
+    vad = VadMachine(SETTINGS, AlwaysSpeech(), noise_floor=False)
+    assert feed(vad, [tone(0.1)] * 60) == [VadEvent.STARTED]
+
+
+def test_a_loud_voice_still_crosses_the_floor() -> None:
+    vad = VadMachine(SETTINGS, AlwaysSpeech(), noise_floor=True)
+    assert feed(vad, [tone(0.4)] * 10) == [VadEvent.STARTED]

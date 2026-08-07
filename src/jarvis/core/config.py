@@ -59,6 +59,10 @@ class VadConfig(_Base):
     # silence clock, so a noise burst mid-pause does not keep a finished
     # sentence open.
     trailing_tolerance_ms: int = Field(default=40, ge=0, le=1000)
+    # Learn the room's ambient level while silent and treat frames below it as
+    # silence, before the VAD is even consulted. The fix for a noisy room where
+    # webrtcvad reads the hum as intermittent speech.
+    noise_floor: bool = True
 
 
 class AudioConfig(_Base):

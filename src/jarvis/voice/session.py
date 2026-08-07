@@ -55,6 +55,7 @@ class VoiceSession:
                 trailing_tolerance_ms=config.vad.trailing_tolerance_ms,
             ),
             load_strategy(config.vad.aggressiveness),
+            noise_floor=config.vad.noise_floor,
         )
         self._stt = ScribeStt(
             sample_rate=config.audio.sample_rate,
