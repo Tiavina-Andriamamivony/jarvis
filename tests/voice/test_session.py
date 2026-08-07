@@ -119,6 +119,7 @@ async def session(
     *,
     duck: bool = False,
     duck_max_ms: int = 10_000,
+    retry_after_ms: int = 5_000,
     gate_after: int | None = None,
 ) -> tuple[VoiceSession, FakeStt, FakeTts, list[Event]]:
     bus = EventBus()
@@ -133,7 +134,11 @@ async def session(
     config = Config.model_validate(
         {
             "vad": {"silence_ms": 200, "min_speech_ms": 60},
-            "tts": {"duck_while_listening": duck, "duck_max_ms": duck_max_ms},
+            "tts": {
+                "duck_while_listening": duck,
+                "duck_max_ms": duck_max_ms,
+                "retry_after_ms": retry_after_ms,
+            },
         }
     )
     voice = VoiceSession(config, bus)
@@ -220,6 +225,45 @@ async def test_a_refused_voice_mutes_once_and_says_so() -> None:
     assert voice.muted is True
     # Only the first sentence was ever attempted.
     assert tts.spoken == ["first"]
+
+
+async def test_a_transient_failure_retries_after_the_cooldown() -> None:
+    """A network blip must not silence the rest of the session."""
+    voice, _, tts, _ = await session([], retry_after_ms=200)
+    tts.failure = "websocket: connection reset by peer"
+
+    await voice.say("first")
+    assert tts.spoken == ["first"]
+    await asyncio.sleep(0.05)  # the bus delivers on its own tasks
+    assert voice.muted is True
+
+    # Still inside the cooldown: skipped without touching the socket.
+    await voice.say("second")
+    assert tts.spoken == ["first"]
+
+    # Past the cooldown the next sentence retries, and success unmutes.
+    await asyncio.sleep(0.3)
+    tts.failure = None
+    await voice.say("third")
+    assert tts.spoken == ["first", "third"]
+    assert voice.muted is False
+
+
+async def test_a_transient_failure_remutes_without_repeating_the_notice() -> None:
+    """A retry that fails again keeps the voice down, reported once."""
+    voice, _, tts, seen = await session([], retry_after_ms=200)
+    tts.failure = "websocket: connection reset by peer"
+
+    await voice.say("first")
+    await asyncio.sleep(0.3)  # the cooldown is served
+    await voice.say("second")  # retries, and fails again
+    await asyncio.sleep(0.05)  # the bus delivers on its own tasks
+
+    assert voice.muted is True
+    assert tts.spoken == ["first", "second"]
+    notices = [e for e in kinds(seen, ProviderOutput) if "voice off" in e.text]
+    assert len(notices) == 1
+    assert "retrying" in notices[0].text
 
 
 async def test_mute_silences_output_and_cuts_playback() -> None:

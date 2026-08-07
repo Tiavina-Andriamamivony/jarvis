@@ -93,6 +93,11 @@ class TtsConfig(_Base):
     # and a room that never goes quiet would otherwise swallow the whole answer.
     # 0 disables the watchdog and restores the wait-forever behaviour.
     duck_max_ms: int = Field(default=10_000, ge=0, le=300_000)
+    # How long a transient synthesis failure stays mute before the next sentence
+    # retries. A network blip must not silence the rest of the session; a plan,
+    # a key or a policy problem (see tts.is_terminal_failure) never retries, and
+    # 0 disables retrying altogether.
+    retry_after_ms: int = Field(default=5_000, ge=0, le=300_000)
 
 
 class ProviderConfig(_Base):

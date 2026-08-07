@@ -28,7 +28,12 @@ from jarvis.core.events import (
 )
 from jarvis.voice.capture import AudioUnavailable, Microphone
 from jarvis.voice.stt import ScribeStt, SttError
-from jarvis.voice.tts import ElevenTts, SentenceBuffer, TtsError
+from jarvis.voice.tts import (
+    ElevenTts,
+    SentenceBuffer,
+    TtsError,
+    is_terminal_failure,
+)
 from jarvis.voice.vad import VadEvent, VadMachine, VadSettings, load_strategy, rms
 
 logger = logging.getLogger(__name__)
@@ -70,6 +75,11 @@ class VoiceSession:
         self._tts = ElevenTts(voice=config.tts.voice, model=config.tts.model)
         self._speech = SentenceBuffer()
         self._muted = not config.tts.enabled
+        # A mute by choice (Ctrl+M) and a mute by failure are different
+        # contracts: one only the user ends, the other ends on its own when the
+        # network comes back. ``_mute_until`` is the failure mute's deadline.
+        self._user_mute = False
+        self._mute_until: float | None = None
         # Ctrl+S. Disarming keeps the socket and the microphone open but stops
         # forwarding: tearing the session down and rebuilding it would cost a
         # reconnection every time someone silences the room for a phone call.
@@ -180,7 +190,13 @@ class VoiceSession:
         means: it was held *because* the mic was loud, so releasing it cannot
         wait on the mic again.
         """
-        if self._muted or not text.strip():
+        if not text.strip():
+            return
+        if self._user_mute:
+            return
+        if self._muted and not self._retry_due:
+            # Disabled by config, or a failure still inside its cooldown. The
+            # sentence after the cooldown is what retries.
             return
         if not force and self._ducking:
             if self._held_at is None:
@@ -199,6 +215,10 @@ class VoiceSession:
         failure = getattr(self._tts, "failure", None)
         if failure:
             self._report_mute(failure)
+            return
+        # The attempt reached the socket: whatever muted us is over.
+        self._muted = False
+        self._mute_until = None
 
     @property
     def held(self) -> list[str]:
@@ -230,6 +250,17 @@ class VoiceSession:
             return False
         return asyncio.get_running_loop().time() - self._held_at >= limit / 1000
 
+    @property
+    def _retry_due(self) -> bool:
+        """Whether a transient mute has served its cooldown and may retry.
+
+        A terminal reason never sets a deadline, so `_mute_until` stays None and
+        this stays False for good.
+        """
+        if self._user_mute or self._mute_until is None:
+            return False
+        return asyncio.get_running_loop().time() >= self._mute_until
+
     async def _unduck(self) -> None:
         """Silence again: say what was held, oldest first."""
         held, self._held = self._held, []
@@ -255,16 +286,28 @@ class VoiceSession:
                 await self._unduck()
 
     def _report_mute(self, reason: str) -> None:
-        """Announce that the voice is gone, without taking the session with it."""
+        """Announce that the voice is gone, without taking the session with it.
+
+        A terminal reason -- a plan, a key, a policy -- mutes for good. Anything
+        else is transient: it mutes until a cooldown has passed, then the next
+        sentence retries, because a network blip must not silence the rest of
+        the session.
+        """
         self._bus.publish(TtsEnd(interrupted=True))
-        if not self._muted:
-            self._muted = True
-            logger.warning("speech synthesis unavailable, muting: %s", reason)
-            self._bus.publish(
-                ProviderOutput(
-                    provider_id="jarvis", text=f"[voice off: {reason}]", channel="log"
-                )
-            )
+        retry_s = self._config.tts.retry_after_ms / 1000
+        if retry_s <= 0 or is_terminal_failure(reason):
+            self._mute_until = None
+        else:
+            self._mute_until = asyncio.get_running_loop().time() + retry_s
+        if self._muted:
+            # Already muted: refresh the deadline without repeating the notice.
+            return
+        self._muted = True
+        logger.warning("speech synthesis unavailable, muting: %s", reason)
+        text = f"[voice off: {reason}]"
+        if self._mute_until is not None:
+            text += f" -- retrying in {retry_s:g}s"
+        self._bus.publish(ProviderOutput(provider_id="jarvis", text=text, channel="log"))
 
     async def feed_agent_text(self, chunk: str) -> None:
         """Accumulate streamed agent output, speaking it sentence by sentence."""
@@ -289,11 +332,17 @@ class VoiceSession:
 
     async def toggle_mute(self) -> bool:
         """``Ctrl+M``. Muting also cuts whatever is playing."""
-        self._muted = not self._muted
-        if self._muted:
+        self._user_mute = not self._user_mute
+        if self._user_mute:
+            self._muted = True
+            self._mute_until = None
             await self._tts.stop()
             self._bus.publish(TtsEnd(interrupted=True))
-        return self._muted
+        else:
+            # An explicit unmute overrides any failure cooldown.
+            self._muted = not self._config.tts.enabled
+            self._mute_until = None
+        return self._user_mute
 
     # -- lifecycle ---------------------------------------------------------- #
 

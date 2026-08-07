@@ -14,10 +14,28 @@ from typing import Any
 
 import pytest
 
-from jarvis.voice.tts import ElevenTts, SentenceBuffer, TtsError, sentences
+from jarvis.voice.tts import (
+    ElevenTts,
+    SentenceBuffer,
+    TtsError,
+    is_terminal_failure,
+    sentences,
+)
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.server import serve  # noqa: E402
+
+# --------------------------------------------------------------------------- #
+# Failure taxonomy
+# --------------------------------------------------------------------------- #
+
+
+def test_a_plan_problem_is_terminal_and_a_network_blip_is_not() -> None:
+    assert is_terminal_failure("Free users cannot use library voices via the API.")
+    assert is_terminal_failure("Invalid API key")
+    assert not is_terminal_failure("websocket: connection reset by peer")
+    assert not is_terminal_failure("socket timeout")
+
 
 # --------------------------------------------------------------------------- #
 # Chunking

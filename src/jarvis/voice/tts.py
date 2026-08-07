@@ -49,6 +49,32 @@ class TtsError(Exception):
     """Synthesis is unavailable. Never fatal to a session."""
 
 
+# Reasons retrying will never fix: a plan, a key or a policy problem. Anything
+# else -- no route, a reset socket, a timeout -- is transient, and the session
+# retries it after a cooldown rather than muting for good.
+_TERMINAL = (
+    "free users",
+    "plan",
+    "subscription",
+    "quota",
+    "exceeded",
+    "unauthorized",
+    "api_key",
+    "api key",
+    "authentication",
+    "does not exist",
+    "not available",
+    "not found",
+    "websockets is not installed",
+)
+
+
+def is_terminal_failure(reason: str) -> bool:
+    """Whether ``reason`` will keep failing however often it is retried."""
+    lowered = reason.lower()
+    return any(token in lowered for token in _TERMINAL)
+
+
 class TtsEngine(Protocol):
     """What a session needs from a speech synthesiser."""
 
