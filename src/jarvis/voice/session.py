@@ -33,6 +33,11 @@ from jarvis.voice.vad import VadEvent, VadMachine, VadSettings, load_strategy, r
 
 logger = logging.getLogger(__name__)
 
+# How often the duck watchdog checks whether held sentences have waited too
+# long. The VAD decides when an utterance ends; this only rescues the answer
+# when the room refuses to go quiet.
+DUCK_WATCH_INTERVAL = 0.5
+
 
 class VoiceSession:
     """Runs the capture -> VAD -> STT pipeline and the TTS output path."""
@@ -70,9 +75,11 @@ class VoiceSession:
         # reconnection every time someone silences the room for a phone call.
         self._armed = True
         # Sentences that arrived while the microphone was hearing speech, waiting
-        # for silence rather than being dropped.
+        # for silence rather than being dropped. ``_held_at`` is when the oldest
+        # of them started waiting, so a room that never goes quiet cannot hold
+        # the answer forever.
         self._held: list[str] = []
-        self._hearing_speech = False
+        self._held_at: float | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
     # -- input ------------------------------------------------------------- #
@@ -93,6 +100,7 @@ class VoiceSession:
         self._tasks = [
             asyncio.create_task(self._capture_loop(), name="voice:capture"),
             asyncio.create_task(self._transcript_loop(), name="voice:transcripts"),
+            asyncio.create_task(self._duck_watchdog(), name="voice:duck"),
         ]
 
     async def _capture_loop(self) -> None:
@@ -108,7 +116,6 @@ class VoiceSession:
             for event in self._vad.push(frame):
                 if event is VadEvent.STARTED:
                     speaking = True
-                    self._hearing_speech = True
                     self._bus.publish(VoiceStart())
                     # Barge-in: the user talking outranks anything we are saying.
                     await self._tts.stop()
@@ -160,7 +167,7 @@ class VoiceSession:
 
     # -- output ------------------------------------------------------------ #
 
-    async def say(self, text: str) -> None:
+    async def say(self, text: str, *, force: bool = False) -> None:
         """Speak ``text``, unless muted or the microphone is hearing speech.
 
         Ducking is the other half of barge-in (ADR-0007). Barge-in stops speech
@@ -168,11 +175,16 @@ class VoiceSession:
         which on speakers is how the agent ends up transcribing its own voice.
         Held rather than dropped: an answer with sentences missing is worse than
         an answer that arrives a beat late.
+
+        ``force`` bypasses the hold, which is what releasing a held sentence
+        means: it was held *because* the mic was loud, so releasing it cannot
+        wait on the mic again.
         """
         if self._muted or not text.strip():
             return
-        if self._ducking:
-            # Wait for silence rather than speak into the open microphone.
+        if not force and self._ducking:
+            if self._held_at is None:
+                self._held_at = asyncio.get_running_loop().time()
             self._held.append(text)
             return
         try:
@@ -197,21 +209,50 @@ class VoiceSession:
     def _ducking(self) -> bool:
         """Whether speech must wait: opt-in, and only while a mic is live.
 
-        Disarmed means nothing is being uploaded, so there is no loop to break
-        and no reason to sit on the answer.
+        Live VAD state rather than a sticky flag, so the moment the machine
+        reports silence -- whatever else has gone wrong -- the answer can go
+        out. Disarmed means nothing is being uploaded, so there is no loop to
+        break and no reason to sit on the answer.
         """
-        return self._config.tts.duck_while_listening and self._armed and self._hearing_speech
+        if not (self._config.tts.duck_while_listening and self._armed):
+            return False
+        if self._overdue:
+            # The room refused to go quiet long enough: the answer goes out
+            # even into an open mic rather than being swallowed whole.
+            return False
+        return self._vad.state.value != "silence"
+
+    @property
+    def _overdue(self) -> bool:
+        """Whether the held sentences have outlived their wait."""
+        limit = self._config.tts.duck_max_ms
+        if limit <= 0 or self._held_at is None:
+            return False
+        return asyncio.get_running_loop().time() - self._held_at >= limit / 1000
 
     async def _unduck(self) -> None:
         """Silence again: say what was held, oldest first."""
-        self._hearing_speech = False
         held, self._held = self._held, []
+        self._held_at = None
         if not held:
             return
         for sentence in held:
-            await self.say(sentence)
+            await self.say(sentence, force=True)
         # The turn's own TtsEnd was withheld because these were still queued.
         self._bus.publish(TtsEnd())
+
+    async def _duck_watchdog(self) -> None:
+        """Force out held sentences that outlived the wait.
+
+        Silence is how a held sentence is released, and a room that never goes
+        quiet -- a fan, a background conversation -- would otherwise swallow the
+        whole answer. The grace period is a compromise, not a permission to stay
+        silent: ADR-0007 prefers a late answer to a missing one.
+        """
+        while True:
+            await asyncio.sleep(DUCK_WATCH_INTERVAL)
+            if self._held and self._overdue:
+                await self._unduck()
 
     def _report_mute(self, reason: str) -> None:
         """Announce that the voice is gone, without taking the session with it."""

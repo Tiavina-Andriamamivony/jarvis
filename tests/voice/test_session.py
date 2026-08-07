@@ -113,7 +113,11 @@ class FakeTts:
 
 
 async def session(
-    frames: list[bytes], *, duck: bool = False, gate_after: int | None = None
+    frames: list[bytes],
+    *,
+    duck: bool = False,
+    duck_max_ms: int = 10_000,
+    gate_after: int | None = None,
 ) -> tuple[VoiceSession, FakeStt, FakeTts, list[Event]]:
     bus = EventBus()
     seen: list[Event] = []
@@ -127,7 +131,7 @@ async def session(
     config = Config.model_validate(
         {
             "vad": {"silence_ms": 200, "min_speech_ms": 60},
-            "tts": {"duck_while_listening": duck},
+            "tts": {"duck_while_listening": duck, "duck_max_ms": duck_max_ms},
         }
     )
     voice = VoiceSession(config, bus)
@@ -325,3 +329,42 @@ async def test_muting_beats_ducking() -> None:
         await asyncio.sleep(0.05)
         await voice.say("never")
         assert (tts.spoken, voice.held) == ([], [])
+
+
+async def test_held_text_is_spoken_even_if_the_microphone_never_goes_quiet() -> None:
+    """A room that never falls silent must not swallow the answer whole."""
+    voice, _, tts, _ = await session([tone()] * 50, duck=True, duck_max_ms=100)
+    async with voice:
+        await asyncio.sleep(0.05)  # let the VAD reach SPEECH and stay there
+        await voice.say("stuck")
+        assert tts.spoken == []
+        await asyncio.sleep(0.8)  # past the watchdog interval and the grace
+        assert tts.spoken == ["stuck"]
+
+
+async def test_duck_max_zero_restores_wait_forever() -> None:
+    """The watchdog is opt-in: a user may prefer silence over a loud answer."""
+    voice, _, tts, _ = await session([tone()] * 50, duck=True, duck_max_ms=0)
+    async with voice:
+        await asyncio.sleep(0.05)
+        await voice.say("never")
+        await asyncio.sleep(0.8)
+        assert tts.spoken == []
+        assert voice.held == ["never"]
+
+
+async def test_after_a_forced_release_a_new_sentence_is_held_again() -> None:
+    """Releasing the backlog must not turn into speaking over an open mic.
+
+    The watchdog spoke the first sentence into a mic that is still loud; the
+    next one waits its own grace period rather than joining in.
+    """
+    voice, _, tts, _ = await session([tone()] * 50, duck=True, duck_max_ms=100)
+    async with voice:
+        await asyncio.sleep(0.05)
+        await voice.say("first")
+        await asyncio.sleep(0.8)  # the watchdog releases the first
+        assert tts.spoken == ["first"]
+        await voice.say("second")
+        assert tts.spoken == ["first"]  # held, not spoken over the noise
+        assert voice.held == ["second"]

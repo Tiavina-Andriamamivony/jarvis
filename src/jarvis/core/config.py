@@ -88,6 +88,11 @@ class TtsConfig(_Base):
     # Pause playback while the mic is armed, to stop speakers feeding the mic
     # and to avoid transcribing our own voice (ADR-0007).
     duck_while_listening: bool = True
+    # How long a held sentence may wait for silence before it is spoken anyway,
+    # even into an open microphone. Silence is how a held sentence is released,
+    # and a room that never goes quiet would otherwise swallow the whole answer.
+    # 0 disables the watchdog and restores the wait-forever behaviour.
+    duck_max_ms: int = Field(default=10_000, ge=0, le=300_000)
 
 
 class ProviderConfig(_Base):
