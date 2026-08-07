@@ -91,8 +91,11 @@ class TtsConfig(_Base):
     # How long a held sentence may wait for silence before it is spoken anyway,
     # even into an open microphone. Silence is how a held sentence is released,
     # and a room that never goes quiet would otherwise swallow the whole answer.
-    # 0 disables the watchdog and restores the wait-forever behaviour.
-    duck_max_ms: int = Field(default=10_000, ge=0, le=300_000)
+    # The default is short on purpose: with speakers the mic hears the agent's
+    # own voice, so a 10s hold reads as "text only" -- 1.5s keeps the answer
+    # prompt without giving up the duck. 0 disables the watchdog and restores
+    # the wait-forever behaviour.
+    duck_max_ms: int = Field(default=1_500, ge=0, le=300_000)
     # How long a transient synthesis failure stays mute before the next sentence
     # retries. A network blip must not silence the rest of the session; a plan,
     # a key or a policy problem (see tts.is_terminal_failure) never retries, and
