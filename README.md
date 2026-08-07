@@ -1,249 +1,271 @@
 <div align="center">
 
-# Jarvis CLI
+# Jarvis
 
-**Parlez à l'agent IA que vous utilisez déjà.**
+> Voice control for AI coding agents.
 
-Une surcouche vocale universelle pour Claude Code, Codex, OpenCode, Gemini CLI et
-les suivants. Pas un nouvel agent — une oreille, une voix et un HUD pour ceux qui
-sont déjà installés sur votre machine.
+**Your voice is the fastest interface for your coding agent.**
+
+A lightweight voice layer for Claude Code, OpenCode, Gemini CLI and Codex CLI —
+the coding agents you already have installed. Not a new agent: an ear, a voice
+and a HUD for the ones already on your machine.
 
 [![Python](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org)
 [![Licence MIT](https://img.shields.io/badge/licence-MIT-black)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-220%20passed-2ea043)](tests/)
+[![Tests](https://img.shields.io/badge/tests-291%20passed-2ea043)](tests/)
 [![mypy strict](https://img.shields.io/badge/mypy-strict-1f6feb)](pyproject.toml)
-[![Phase](https://img.shields.io/badge/phase-4%2F6-f0883e)](docs/ROADMAP.md)
+[![Phase](https://img.shields.io/badge/phase-5%2F6-f0883e)](docs/ROADMAP.md)
 
-[Démarrer](#démarrer) · [Comment ça marche](#comment-ça-marche) ·
-[Providers](#providers-supportés) · [Architecture](#architecture) ·
-[Roadmap](docs/ROADMAP.md)
+[Demo](#demo) · [Quick start](#quick-start) · [Supported agents](#supported-agents) ·
+[Architecture](#architecture) · [Documentation](docs/ARCHITECTURE.md) ·
+[Issues](https://github.com/Tiavina-Andriamamivony/jarvis/issues)
+
+[🇫🇷 Lire en français](README.fr.md)
 
 </div>
 
 ---
 
-## Le problème
+## Why Jarvis?
 
-Vous avez déjà un agent qui code très bien. Ce que vous n'avez pas, c'est la
-possibilité de lui parler pendant que vous regardez ailleurs — un écran, un
-tableau, un collègue. Chaque agent réinvente son interface, aucun ne partage la
-vôtre, et aucun n'écoute.
+You already have an agent that codes very well. What you don't have is a way to
+talk to it while you look elsewhere — an app, a spec, a colleague. Every agent
+reinvents its own interface, none share yours, and none listen.
 
-Jarvis ne remplace rien. Il se place **devant** votre agent, sans jamais se mettre
-entre lui et votre code.
+Jarvis doesn't replace anything. It sits **in front of** your agent, without ever
+getting between it and your code.
 
-```
-                                       ┌──────────────────┐
-     🎤  ──▶  VAD local  ──▶  STT  ──▶ │   VOTRE AGENT    │
-                                       │  (inchangé)      │
-     🔊  ◀──  TTS       ◀──  texte ◀── └──────────────────┘
-```
+Control your coding agent while:
 
-## Comment ça marche
+- Looking at your application
+- Reading documentation
+- Reviewing logs
+- Keeping your hands on the keyboard
 
-Depuis n'importe quel dossier :
+## Features
 
-```bash
-jarvis
-```
+- **Voice input** — local VAD decides when a sentence ends; silence sends. No
+  button, no Enter key.
+- **Spoken responses** — streaming text-to-speech, interrupted instantly by
+  barge-in.
+- **Multi-agent** — one interface for Claude Code, OpenCode, Gemini CLI and
+  Codex CLI, whatever is installed on your machine.
+- **`jarvis send`** — a full text workflow, no voice or TUI required.
+- **Trust boundary** — a permission panel (ACP), a cancel window before a spoken
+  sentence is sent, and a distinct confirmation word for destructive orders.
+- **Local-first** — capture, VAD, config and credentials stay on your machine.
+- **Extensible** — tier A (ACP) adapters need no new code: one descriptor entry.
 
-```
-Providers détectés
+## Demo
 
-  [1] Gemini CLI     tier A  ACP              stream, session, tools, diff, perms, cancel
-  [2] OpenCode       tier A  ACP              stream, session, tools, diff, perms, cancel
-  [3] Claude Code    tier B  JSON stream      stream, session, tools, cancel
-  [4] Codex CLI      tier B  JSON stream      stream, tools, cancel
-  [5] Bonsai         tier C  PTY (dégradé)    session
+![Jarvis demo](./assets/demo.gif)
 
-Choisir :
-```
-
-Jarvis lance le provider dans le dossier courant, puis ouvre un HUD en deux
-colonnes. Vous parlez. Le silence envoie. Aucun bouton, aucun Entrée.
+*Recording a real turn with Claude Code — coming soon. Meanwhile, here is the
+two-column HUD:*
 
 ```
 ┌───────────────────────┬────────────────────────────────┐
-│  VOIX                 │  PROVIDER                      │
+│  VOICE                │  PROVIDER                      │
 │                       │                                │
 │  🎤 Listening         │  Claude Code · thinking        │
 │  ▁▂▄▆█▆▄▂▁            │                                │
 │                       │  ⏺ Read  src/api/routes.py     │
-│  « Crée un endpoint   │  ⏺ Edit  src/api/routes.py     │
-│    POST /users »      │                                │
+│  « Create a POST      │  ⏺ Edit  src/api/routes.py     │
+│    /users endpoint »  │                                │
 │                       │  + @app.post("/users")         │
 │  transcript live      │  + async def create_user(...   │
 └───────────────────────┴────────────────────────────────┘
-  ^C quitter   f2 mute   ^P provider   f3 micro   ^L clear
+  ^C quit   f2 mute   ^P provider   f3 mic   ^L clear
 ```
 
-## Providers supportés
+## Quick start
 
-Aucun de ces agents ne partage un contrat commun. Ce n'est pas une supposition :
-chaque binaire a été exécuté et son protocole relevé
+**Prerequisites** — Python 3.11+, `libportaudio` (Arch: `pacman -S portaudio`),
+and at least one coding agent installed.
+
+```bash
+uv tool install "jarvis-cli[voice,ui]"   # or: pipx install "jarvis-cli[voice,ui]"
+jarvis setup                             # API key, voice, default provider
+jarvis doctor                            # checks binaries, audio, keys
+```
+
+The two extras are deliberately separate: `voice` pulls in PortAudio and
+WebSockets, `ui` pulls in Textual. Without `ui`, everything still works from the
+command line (`jarvis send`); without `voice`, the HUD runs on the keyboard.
+
+`jarvis setup` asks three questions, all skippable. The ElevenLabs key goes to
+`~/.config/jarvis/credentials` with `0600` permissions — **never** in
+`config.toml`, which ends up in a dotfiles repo. The environment still wins:
+
+```bash
+export ELEVENLABS_API_KEY=sk_...    # takes precedence over the file
+```
+
+Without a key everything still works: voice degrades, control stays whole.
+
+### One-turn text workflow
+
+```bash
+jarvis send -p claude "Explain the error in this traceback"
+```
+
+## Supported agents
+
+None of these agents share a common contract. That's not an assumption: every
+binary was run and its protocol captured
 ([PROVIDERS.md](docs/PROVIDERS.md)).
 
-| Provider | Protocole | Tier | Streaming | Session | Permissions |
-|---|---|:--:|:--:|:--:|:--:|
-| **Gemini CLI** | ACP · JSON-RPC 2.0 / stdio | A | ✅ token | ✅ | ✅ |
-| **OpenCode** | ACP · JSON-RPC 2.0 / stdio | A | ✅ token | ✅ | ✅ |
-| **Claude Code** | `stream-json` bidirectionnel | B | ✅ token | ✅ | — |
-| **Codex CLI** | `exec --json`, 1 tour / process | B | ✅ event | `thread_id` | — |
-| **Bonsai** | aucun mode headless — PTY | C | brut | ✅ | — |
+| Agent | Protocol | Tier | Streaming | Session | Permissions | Status |
+|---|---|:--:|:--:|:--:|:--:|---|
+| **Claude Code** | `stream-json` bidirectional | B | ✅ token | ✅ | — | ✅ Tested |
+| **OpenCode** | ACP · JSON-RPC 2.0 / stdio | A | ✅ token | ✅ | ✅ | ✅ Tested |
+| **Gemini CLI** | ACP · JSON-RPC 2.0 / stdio | A | ✅ token | ✅ | ✅ | ⚠️ Account-dependent |
+| **Codex CLI** | `exec --json`, one turn / process | B | ✅ event | `thread_id` | — | ⚠️ Account-dependent |
+| **Bonsai** | no headless mode — PTY | C | raw | ✅ | — | 🔜 Phase 5 |
 
-**Tier A est le chemin d'extension.** Ajouter un agent ACP (Zed, JetBrains, Kiro…)
-ne demande aucune ligne de logique : une entrée de descripteur suffit. L'adaptateur
-existe déjà.
+**Tier A is the extension path.** Adding an ACP agent (Zed, JetBrains, Kiro…)
+needs no logic at all — one descriptor entry, the adapter already exists.
 
-## Démarrer
+Gemini CLI and Codex CLI are driven correctly but refused upstream by their
+accounts on the reference machine. Their messages are relayed verbatim, not
+polished into a bug.
 
-**Prérequis** : Python 3.11+, `libportaudio` (Arch : `pacman -S portaudio`), et au
-moins un agent installé.
+## Commands
 
-```bash
-uv tool install "jarvis-cli[voice,ui]"   # ou : pipx install "jarvis-cli[voice,ui]"
-jarvis setup                             # clé, voix, provider par défaut
-jarvis doctor                            # vérifie binaires, audio, clés
-```
-
-Les deux extras sont séparés exprès : `voice` tire PortAudio et les WebSockets,
-`ui` tire Textual. Sans `ui`, tout reste pilotable en ligne de commande
-(`jarvis send`) ; sans `voice`, le HUD marche au clavier.
-
-`jarvis setup` pose trois questions, toutes sautables. La clé ElevenLabs va dans
-`~/.config/jarvis/credentials` en `0600` — **jamais** dans `config.toml`, qui
-finit dans un dépôt de dotfiles. L'environnement reste prioritaire :
-
-```bash
-export ELEVENLABS_API_KEY=sk_...    # l'emporte sur le fichier
-```
-
-Sans clé, tout fonctionne encore : le vocal se dégrade, le pilotage reste entier.
-
-### Commandes
-
-| Commande | Rôle |
+| Command | Role |
 |---|---|
-| `jarvis` | menu de sélection, puis session complète |
-| `jarvis start --no-voice` | le HUD au clavier seul, sans toucher au micro |
-| `jarvis setup` | clé API, voix, provider par défaut, en une passe |
-| `jarvis providers` | ce qui est installé, avec tier et capacités mesurées |
-| `jarvis send -p claude "..."` | un tour, en texte brut, sans voix ni TUI |
-| `jarvis listen` | vumètre et transcripts live, sans provider |
-| `jarvis say "..."` | vocalise une ligne, vérifie la sortie audio |
-| `jarvis voices` | liste les voix disponibles pour votre clé, et en choisit une |
-| `jarvis doctor` | diagnostic : binaires, PortAudio, clés, Python |
-| `jarvis config` | configuration effective après toutes les précédences |
+| `jarvis` | provider picker, then a full session |
+| `jarvis start --no-voice` | the HUD with keyboard only, no mic |
+| `jarvis setup` | API key, voice, default provider in one pass |
+| `jarvis providers` | what's installed, with tier and measured capabilities |
+| `jarvis send -p claude "..."` | one turn, plain text, no voice or TUI |
+| `jarvis listen` | live vu-meter and transcripts, no provider |
+| `jarvis say "..."` | speaks one line, checks audio output |
+| `jarvis voices` | lists available voices for your key, picks one |
+| `jarvis doctor` | diagnostics: binaries, PortAudio, keys, Python |
+| `jarvis config` | effective configuration after all precedences |
 
 ### Configuration
 
-`~/.config/jarvis/config.toml`, entièrement optionnel :
+`~/.config/jarvis/config.toml`, fully optional:
 
 ```toml
 provider = "claude"
 tts      = true
-voice    = "EXAVITQu4vr4xnSDxMaL"   # un *id*, pas un nom : `jarvis voices`
+voice    = "EXAVITQu4vr4xnSDxMaL"   # an *id*, not a name: `jarvis voices`
 theme    = "iron"
 
 [vad]
-silence_ms = 700        # silence avant envoi automatique
+silence_ms = 700        # silence before automatic send
 
 [providers.claude]
 args = ["--model", "opus"]
 ```
 
-Précédence : défauts < fichier < environnement (`JARVIS_*`) < options CLI.
+Precedence: defaults < file < environment (`JARVIS_*`) < CLI options.
+
+## Privacy and security
+
+A tool that listens to your microphone and sends commands to a coding agent owes
+you a precise answer. Here it is:
+
+**Stays on your machine**
+- Capture and voice-activity detection (VAD) run locally — audio never leaves
+  until you have finished speaking.
+- Configuration and the ElevenLabs API key (`~/.config/jarvis/credentials`,
+  `0600`).
+- The event bus is in-process. No telemetry, no account, no cloud.
+
+**Leaves your machine**
+- Speech-to-text and text-to-speech go over a WebSocket to **ElevenLabs** — only
+  while you speak, or while Jarvis speaks to you.
+- Prompts go to the coding agent you chose, under that agent's own data policy
+  (Claude Code, OpenCode, …).
+
+**The trust boundary**
+- Jarvis **never** answers a permission request on your behalf
+  ([ADR-0007](docs/adr/0007-voice-trust-boundary.md)).
+- A destructive order requires a distinct confirmation word, and a spoken
+  sentence sits in a cancel window before it is sent.
 
 ## Architecture
 
 ```
-        voix                 cœur                    providers
+        voice                  core                 providers
    ┌───────────┐      ┌────────────────┐      ┌──────────────────┐
    │  capture  │      │                │      │  tier A · ACP    │
    │    VAD    │─────▶│   event bus    │◀────▶│  tier B · JSONL  │
-   │  STT/TTS  │      │    (typé)      │      │  tier C · PTY    │
+   │  STT/TTS  │      │    (typed)     │      │  tier C · PTY    │
    └───────────┘      └────────┬───────┘      └──────────────────┘
                                │
                      ┌─────────┴────────┐
-                     │   TUI  ·  plugins │
+                     │   TUI · plugins  │
                      └──────────────────┘
 ```
 
-Aucun sous-système n'en appelle un autre. L'UI ne touche jamais un provider, la
-voix ne touche jamais l'UI, un plugin ne touche ni l'un ni l'autre. Tout passe par
-un bus d'événements **typés** — un nom d'événement mal orthographié est une erreur
-de type, pas un abonnement silencieusement mort.
+One structural rule: **everything goes through the bus.** No subsystem calls
+another. The UI never touches a provider, voice never touches the UI, a plugin
+touches neither. Every event is **typed** — a misspelled event name is a type
+error, not a silently dead subscription.
 
-### Ce qui a été décidé, et pourquoi
+Key decisions, and why:
 
-- **Python seul, pas d'hybride Node.** Toutes les frontières provider sont déjà du
-  JSON sur stdio ; un pont Node n'ajouterait aucune capacité, seulement un runtime
-  à superviser. [ADR-0001](docs/adr/0001-language-and-runtime.md)
-- **VAD local, malgré le VAD serveur d'ElevenLabs.** Ne pas téléverser le silence
-  d'une pièce toute la journée, alimenter le vumètre à la milliseconde, couper le
-  barge-in instantanément. Trois raisons qu'un aller-retour réseau ne peut pas
-  couvrir. [ADR-0003](docs/adr/0003-voice-pipeline.md)
-- **Files bornées par abonné.** Un plugin lent remplit sa propre file et gèle
-  personne. Les événements cosmétiques sont marqués perdables ; un delta de texte
-  ne l'est jamais. [ADR-0005](docs/adr/0005-event-bus.md)
-- **La voix est une frontière de confiance.** Un micro ouvert relié à un agent qui
-  écrit sur le disque. Jarvis ne répond jamais à une demande de permission à votre
-  place, et un ordre destructeur exige un mot de confirmation distinct.
+- **Python only, no Node hybrid.** Every provider boundary is already JSON over
+  stdio; a Node bridge adds no capability, only another runtime to supervise.
+  [ADR-0001](docs/adr/0001-language-and-runtime.md)
+- **Local VAD, despite ElevenLabs' server VAD.** Don't upload a room's silence
+  all day, feed the vu-meter at millisecond resolution, cut barge-in instantly —
+  three reasons a network round-trip can't cover.
+  [ADR-0003](docs/adr/0003-voice-pipeline.md)
+- **Per-subscriber bounded queues.** A slow plugin fills its own queue and freezes
+  nobody. Cosmetic events are marked losable; a text delta never is.
+  [ADR-0005](docs/adr/0005-event-bus.md)
+- **Voice is a trust boundary.** An open mic wired to an agent that writes to
+  disk. Jarvis never answers a permission request for you.
   [ADR-0007](docs/adr/0007-voice-trust-boundary.md)
 
-## État du projet
+## Roadmap
 
-| Phase | Contenu | État |
+| Phase | Content | Status |
 |---|---|:--:|
-| 0 | conception, ADR, capacités mesurées | ✅ |
-| 1 | config, event bus, détection des providers | ✅ |
-| 2 | adaptateurs tier A et B, `jarvis send` | ✅ |
-| 3 | VAD, STT streaming, TTS streaming | ✅ |
-| 4 | TUI Textual, thème `iron`, raccourcis | ✅ |
-| 5 | permissions, fenêtre d'annulation, tier C | ◻ |
-| 6 | plugins, packaging Arch, PyPI | ◻ |
+| 0–4 | design, ADRs, bus, adapters, voice, TUI | ✅ |
+| 5 | trust boundary: permission panel, cancel window, TTS ducking, tier C | ◐ in progress |
+| 6 | plugins, packaging (Arch PKGBUILD, PyPI), CI | ◻ |
 
-Validé sur la machine de référence : OpenCode et Claude Code répondent de bout en
-bout via `jarvis send`. Gemini CLI et Codex CLI sont pilotés correctement mais
-refusés en amont par leur compte — les deux messages sont relayés tels quels, sans
-être maquillés en bug.
+Permission panel and cancel window are shipped. Validated end-to-end on the
+reference machine: OpenCode and Claude Code answer via `jarvis send`.
 
-## Développement
+## Contributing
 
 ```bash
-git clone https://github.com/<vous>/jarvis && cd jarvis
+git clone https://github.com/Tiavina-Andriamamivony/jarvis.git && cd jarvis
 uv sync --extra voice --extra ui
 
-uv run pytest                 # 220 tests, aucun réseau
-uv run pytest -m integration  # contre les vrais binaires installés
+uv run pytest                 # 294 tests, no network
+uv run pytest -m integration  # against the real installed binaries
 uv run ruff check src tests
 uv run mypy src tests         # strict
 ```
 
-Sans les extras, les tests vocaux et TUI se `skip` au lieu d'échouer — l'import
-est conditionnel, donc la suite reste verte sur une machine sans PortAudio.
-
-Les tests pilotent de **faux agents qui parlent les vrais protocoles**, capturés
-depuis les binaires installés — pas des mocks des hypothèses de l'adaptateur. Les
-tests d'intégration ont immédiatement payé leur écriture : `codex exec` attend
-l'EOF de stdin avant de démarrer son tour, ce qui figeait chaque tour réel pendant
-que toute la suite sur agents factices restait verte.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions. The tests drive **fake
+agents speaking the real protocols**, captured from the installed binaries — not
+mocks of what the adapter assumes.
 
 ## Documentation
 
-| Document | Contenu |
+| Document | Content |
 |---|---|
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | schéma, flux d'un tour de parole, responsabilités |
-| [PROVIDERS.md](docs/PROVIDERS.md) | matrice de capacités mesurée, tiers, extension |
-| [ROADMAP.md](docs/ROADMAP.md) | phases, tests et démonstration de chacune |
-| [TREE.md](docs/TREE.md) | arborescence cible, fichier par phase |
-| [adr/](docs/adr/) | les sept décisions et leurs compromis assumés |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | diagram, a speech turn's flow, responsibilities |
+| [PROVIDERS.md](docs/PROVIDERS.md) | measured capability matrix, tiers, extension |
+| [ROADMAP.md](docs/ROADMAP.md) | phases, tests and demo of each |
+| [TREE.md](docs/TREE.md) | target tree, one file per phase |
+| [adr/](docs/adr/) | the seven decisions and their accepted trade-offs |
 
-## Plateformes
+## Platforms
 
-Arch Linux / CachyOS en priorité, puis Ubuntu, Fedora, macOS. Windows hors
-périmètre v1 : PTY et audio y divergent trop pour tenir la même promesse.
+Arch Linux / CachyOS first, then Ubuntu, Fedora, macOS. Windows is out of scope
+for v1: PTY and audio diverge too much there to keep the same promise.
 
-## Licence
+## License
 
-MIT
+[MIT](LICENSE)

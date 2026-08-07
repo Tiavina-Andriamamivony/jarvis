@@ -10,14 +10,15 @@ detects installed providers, launches one as a subprocess in the current
 directory, and opens a two-column TUI: voice left, provider right.
 
 The docs are in French; code, comments, commit messages and tests are in
-English. Keep it that way.
+English. Keep it that way. The READMEs are the exception: English first
+(`README.md`) with a French mirror (`README.fr.md`), cross-linked at the top.
 
 ## Commands
 
 ```bash
 uv sync --extra voice --extra ui   # PortAudio + WebSockets, then Textual
 
-uv run pytest                     # 220 tests, no network
+uv run pytest                     # 294 tests, no network
 uv run pytest tests/test_manager.py::test_a_sentence_spoken_mid_turn_waits_for_the_turn_to_end
 uv run pytest -m integration      # opt-in: drives the real installed binaries
 uv run ruff check src tests

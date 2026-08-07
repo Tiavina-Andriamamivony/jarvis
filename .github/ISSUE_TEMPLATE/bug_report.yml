@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a bug in Jarvis
+labels: ["bug"]
+body:
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What actually happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: The exact command you ran, and any measured output. A test driving a fake agent that speaks the protocol is ideal.
+      render: bash
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider binary and version
+      description: e.g. `claude 2.0.0`, `opencode 0.1.0`
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: e.g. Arch Linux, macOS 14, Ubuntu 24.04
+  - type: textarea
+    id: checks
+    attributes:
+      label: Diagnostics
+      description: Output of `jarvis doctor` if applicable.
+      render: bash
