@@ -78,6 +78,28 @@ async def fake_server() -> tuple[str, Any, list[dict[str, Any]]]:
     return f"ws://127.0.0.1:{port}", server, received
 
 
+async def counted_server() -> tuple[str, Any, list[dict[str, Any]], list[Any]]:
+    """A fake server that records how many connections it accepted."""
+    received: list[dict[str, Any]] = []
+    connections: list[Any] = []
+
+    async def serve_one(ws: Any) -> None:
+        connections.append(ws)
+        async for raw in ws:
+            message = json.loads(raw)
+            received.append(message)
+            if message.get("text") == "":
+                await ws.send(json.dumps({"isFinal": True}))
+                return
+            if message.get("text", "").strip():
+                audio = base64.b64encode(b"\x01\x00" * 8).decode()
+                await ws.send(json.dumps({"audio": audio}))
+
+    server = await serve(serve_one, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    return f"ws://127.0.0.1:{port}", server, received, connections
+
+
 def client(url: str, **kwargs: Any) -> ElevenTts:
     from websockets.asyncio.client import connect
 
@@ -105,6 +127,51 @@ async def test_no_api_key_is_reported_not_hidden() -> None:
     assert tts.enabled is False
     with pytest.raises(TtsError, match="ELEVENLABS_API_KEY"):
         await tts.speak("hello")
+
+
+async def test_prewarm_reuses_the_socket_for_the_next_sentence() -> None:
+    """The connect round trip must not sit on the critical path of the first
+    words: it starts when the first token arrives, and the sentence inherits it."""
+    url, server, received, connections = await counted_server()
+    tts = client(url)
+    try:
+        tts.prewarm()
+        await asyncio.sleep(0.1)  # let the connect finish
+        assert len(connections) == 1
+        chunks = [chunk async for chunk in tts.stream("Hello there.")]
+        assert chunks == [b"\x01\x00" * 8]
+        assert len(connections) == 1  # the sentence reused the prewarmed socket
+        # Opening space, then the sentence -- nothing was sent twice.
+        assert [m["text"] for m in received] == [" ", "Hello there. ", ""]
+    finally:
+        await tts.close()
+        server.close()
+
+
+async def test_a_failed_prewarm_falls_back_to_a_fresh_connection() -> None:
+    """A prewarm that failed must cost nothing: the sentence connects itself."""
+    url, server, _ = await fake_server()
+    attempts = 0
+
+    async def flaky(endpoint: str, **_: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("no route to host")
+        from websockets.asyncio.client import connect
+
+        return await connect(endpoint)
+
+    tts = ElevenTts(key="k", url=url, connect=flaky)
+    try:
+        tts.prewarm()
+        await asyncio.sleep(0.1)
+        chunks = [chunk async for chunk in tts.stream("Hello.")]
+        assert chunks == [b"\x01\x00" * 8]
+        assert attempts == 2
+    finally:
+        await tts.close()
+        server.close()
 
 
 async def test_endpoint_requests_pcm_so_a_cut_needs_no_decoder() -> None:

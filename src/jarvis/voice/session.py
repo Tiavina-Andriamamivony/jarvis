@@ -268,6 +268,9 @@ class VoiceSession:
 
     async def feed_agent_text(self, chunk: str) -> None:
         """Accumulate streamed agent output, speaking it sentence by sentence."""
+        # The first token of a sentence is also the earliest a socket can start
+        # opening: the connect overlaps the rest of the sentence's buffering.
+        self._tts.prewarm()
         for sentence in self._speech.feed(chunk):
             await self.say(sentence)
 

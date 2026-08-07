@@ -106,6 +106,8 @@ class FakeTts:
     async def speak(self, text: str) -> None:
         self.spoken.append(text)
 
+    def prewarm(self) -> None: ...
+
     async def stop(self) -> None:
         self.stops += 1
 

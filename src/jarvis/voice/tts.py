@@ -42,7 +42,7 @@ PLAYBACK_RATE = 16_000
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|(?<=[:;])\s+")
 # Long clause with no terminator yet -- someone dictating without punctuation
 # should not wait for the whole paragraph before hearing anything.
-_MAX_PENDING = 240
+_MAX_PENDING = 160
 
 
 class TtsError(Exception):
@@ -53,6 +53,7 @@ class TtsEngine(Protocol):
     """What a session needs from a speech synthesiser."""
 
     async def speak(self, text: str) -> None: ...
+    def prewarm(self) -> None: ...
     async def stop(self) -> None: ...
     async def close(self) -> None: ...
 
@@ -118,7 +119,8 @@ class ElevenTts:
 
     Per utterance rather than per session because a barge-in must be able to
     abandon everything in flight: closing the socket is the cut, with no
-    half-spoken buffer left to reconcile.
+    half-spoken buffer left to reconcile. The connect is the one part that has
+    nothing to do with the text, so it may start early -- see :meth:`prewarm`.
     """
 
     def __init__(
@@ -138,6 +140,11 @@ class ElevenTts:
         self._connect = connect
         self._player = player
         self._task: asyncio.Task[None] | None = None
+        # A socket opened early, ready for the next utterance. Opened by
+        # :meth:`prewarm`, consumed -- and closed -- by :meth:`stream`, so a
+        # barge-in can still abandon everything in flight by dropping it.
+        self._prepared: asyncio.Task[Any] | None = None
+        self._ws: Any | None = None
         # Set on stop, cleared on speak. A write already handed to a worker
         # thread cannot be recalled, so cancellation alone would still let one
         # buffer reach the speaker after the cut. This flag closes that window.
@@ -190,6 +197,44 @@ class ElevenTts:
 
     async def close(self) -> None:
         await self.stop()
+        if self._prepared is not None:
+            prepared = self._prepared
+            self._prepared = None
+            prepared.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await prepared
+        ws, self._ws = self._ws, None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
+
+    def prewarm(self) -> None:
+        """Start opening the synthesis socket, so the first sentence is not held up.
+
+        Called when the agent's first token arrives, well before the first
+        sentence boundary: the handshake is a round trip that has nothing to do
+        with the text. Idempotent, and never fatal -- a failed prewarm is simply
+        retried by the sentence it was meant for.
+        """
+        if self._prepared is not None or self._ws is not None or not self._key:
+            return
+        self._prepared = asyncio.create_task(self._prepare(), name="tts:prewarm")
+
+    async def _prepare(self) -> None:
+        """Open the socket and hold it ready for the next utterance."""
+        ws: Any = None
+        try:
+            ws = await self._open()
+        except asyncio.CancelledError:
+            if ws is not None:
+                with contextlib.suppress(Exception):
+                    await ws.close()
+            raise
+        except Exception:
+            # A failed prewarm costs nothing yet: the sentence opens its own
+            # connection, and that one reports the real problem.
+            return
+        self._ws = ws
 
     async def _run(self, text: str) -> None:
         try:
@@ -208,19 +253,8 @@ class ElevenTts:
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
         """Yield raw PCM for ``text``, sentence by sentence."""
-        connect = self._connect
-        if connect is None:
-            try:
-                from websockets.asyncio.client import connect as ws_connect
-            except ImportError as exc:
-                raise TtsError("websockets is not installed; install jarvis[voice]") from exc
-            connect = ws_connect
-
-        ws = await connect(self.endpoint(), additional_headers={"xi-api-key": self._key})
+        ws = await self._acquire()
         try:
-            # The protocol requires an opening message whose text is a single
-            # space, then chunks that each end with one.
-            await ws.send(json.dumps({"text": " ", "generation_config": {}}))
             for sentence in sentences(text, flush=True):
                 await ws.send(json.dumps({"text": sentence + " "}))
             await ws.send(json.dumps({"text": ""}))  # end of stream
@@ -243,6 +277,40 @@ class ElevenTts:
         finally:
             with contextlib.suppress(Exception):
                 await ws.close()
+
+    async def _acquire(self) -> Any:
+        """The socket for one utterance: the prewarmed one, if it is ready.
+
+        If the prewarm is still connecting the sentence arrived early, and it is
+        worth waiting for: the connect was already under way, so this is the
+        tail of the round trip, not a fresh one.
+        """
+        if self._prepared is not None:
+            prepared, self._prepared = self._prepared, None
+            ws = await prepared
+            if ws is not None:
+                return ws
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
+            return ws
+        return await self._open()
+
+    async def _open(self) -> Any:
+        """Connect and send the protocol's opening message."""
+        connect = self._connect
+        if connect is None:
+            try:
+                from websockets.asyncio.client import connect as ws_connect
+            except ImportError as exc:
+                raise TtsError("websockets is not installed; install jarvis[voice]") from exc
+            connect = ws_connect
+
+        ws = await connect(self.endpoint(), additional_headers={"xi-api-key": self._key})
+        # The protocol requires an opening message whose text is a single
+        # space, then chunks that each end with one.
+        await ws.send(json.dumps({"text": " ", "generation_config": {}}))
+        return ws
 
     async def _play(self, pcm: bytes) -> None:
         if self._stopped.is_set():
