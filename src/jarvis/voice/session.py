@@ -66,6 +66,10 @@ class VoiceSession:
         # forwarding: tearing the session down and rebuilding it would cost a
         # reconnection every time someone silences the room for a phone call.
         self._armed = True
+        # Sentences that arrived while the microphone was hearing speech, waiting
+        # for silence rather than being dropped.
+        self._held: list[str] = []
+        self._hearing_speech = False
         self._tasks: list[asyncio.Task[None]] = []
 
     # -- input ------------------------------------------------------------- #
@@ -101,17 +105,20 @@ class VoiceSession:
             for event in self._vad.push(frame):
                 if event is VadEvent.STARTED:
                     speaking = True
+                    self._hearing_speech = True
                     self._bus.publish(VoiceStart())
                     # Barge-in: the user talking outranks anything we are saying.
                     await self._tts.stop()
                 elif event is VadEvent.COMMIT:
                     self._bus.publish(VoiceStop())
                     await self._stt.commit()
+                    await self._unduck()
                 elif event is VadEvent.DISCARDED:
                     # A cough. Commit anyway so the server drops its segment
                     # instead of prepending it to the next real sentence.
                     self._bus.publish(VoiceStop())
                     await self._stt.commit()
+                    await self._unduck()
 
             if speaking:
                 # Only speech crosses the network: silence is neither paid for
@@ -135,6 +142,9 @@ class VoiceSession:
                 if event is not VadEvent.DISCARDED:
                     self._bus.publish(VoiceStop())
                 await self._stt.commit()
+            # Nothing is listening now, so anything ducked has no reason to keep
+            # waiting -- and would otherwise wait until the mic came back.
+            await self._unduck()
         return self._armed
 
     async def _transcript_loop(self) -> None:
@@ -148,8 +158,19 @@ class VoiceSession:
     # -- output ------------------------------------------------------------ #
 
     async def say(self, text: str) -> None:
-        """Speak ``text`` now, unless muted."""
+        """Speak ``text``, unless muted or the microphone is hearing speech.
+
+        Ducking is the other half of barge-in (ADR-0007). Barge-in stops speech
+        once you interrupt; this stops it *starting* into an open microphone,
+        which on speakers is how the agent ends up transcribing its own voice.
+        Held rather than dropped: an answer with sentences missing is worse than
+        an answer that arrives a beat late.
+        """
         if self._muted or not text.strip():
+            return
+        if self._ducking:
+            # Wait for silence rather than speak into the open microphone.
+            self._held.append(text)
             return
         try:
             self._bus.publish(TtsStart(text=text))
@@ -163,6 +184,31 @@ class VoiceSession:
         failure = getattr(self._tts, "failure", None)
         if failure:
             self._report_mute(failure)
+
+    @property
+    def held(self) -> list[str]:
+        """Sentences waiting for silence, oldest first."""
+        return list(self._held)
+
+    @property
+    def _ducking(self) -> bool:
+        """Whether speech must wait: opt-in, and only while a mic is live.
+
+        Disarmed means nothing is being uploaded, so there is no loop to break
+        and no reason to sit on the answer.
+        """
+        return self._config.tts.duck_while_listening and self._armed and self._hearing_speech
+
+    async def _unduck(self) -> None:
+        """Silence again: say what was held, oldest first."""
+        self._hearing_speech = False
+        held, self._held = self._held, []
+        if not held:
+            return
+        for sentence in held:
+            await self.say(sentence)
+        # The turn's own TtsEnd was withheld because these were still queued.
+        self._bus.publish(TtsEnd())
 
     def _report_mute(self, reason: str) -> None:
         """Announce that the voice is gone, without taking the session with it."""
@@ -185,7 +231,10 @@ class VoiceSession:
         """Speak whatever is left at the end of a turn."""
         for sentence in self._speech.flush():
             await self.say(sentence)
-        self._bus.publish(TtsEnd())
+        if not self._held:
+            # Held sentences are still coming, so the turn is not audibly over;
+            # `_unduck` is what ends it in that case.
+            self._bus.publish(TtsEnd())
 
     @property
     def muted(self) -> bool:

@@ -19,6 +19,7 @@ from jarvis.core.events import (
     Event,
     EventBus,
     ProviderOutput,
+    TtsEnd,
     VoiceStart,
     VoiceStop,
     VoiceText,
@@ -43,14 +44,25 @@ def quiet() -> bytes:
 
 
 class FakeMic:
-    def __init__(self, frames: list[bytes]) -> None:
+    """Frames on demand, optionally pausing partway.
+
+    The gate exists because the frames are otherwise delivered in one burst: a
+    test that wants to observe the state *during* an utterance has to be able to
+    stop the tape there, rather than racing a `sleep` against the whole list.
+    """
+
+    def __init__(self, frames: list[bytes], *, gate_after: int | None = None) -> None:
         self._frames = frames
+        self._gate_after = gate_after
+        self.resume = asyncio.Event()
 
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
 
     async def frames(self) -> AsyncIterator[bytes]:
-        for frame in self._frames:
+        for index, frame in enumerate(self._frames):
+            if index == self._gate_after:
+                await self.resume.wait()
             yield frame
             await asyncio.sleep(0)
 
@@ -100,7 +112,9 @@ class FakeTts:
     async def close(self) -> None: ...
 
 
-async def session(frames: list[bytes]) -> tuple[VoiceSession, FakeStt, FakeTts, list[Event]]:
+async def session(
+    frames: list[bytes], *, duck: bool = False, gate_after: int | None = None
+) -> tuple[VoiceSession, FakeStt, FakeTts, list[Event]]:
     bus = EventBus()
     seen: list[Event] = []
 
@@ -110,10 +124,15 @@ async def session(frames: list[bytes]) -> tuple[VoiceSession, FakeStt, FakeTts, 
     bus.subscribe(handler=record, name="recorder")
     await bus.start()
 
-    config = Config.model_validate({"vad": {"silence_ms": 200, "min_speech_ms": 60}})
+    config = Config.model_validate(
+        {
+            "vad": {"silence_ms": 200, "min_speech_ms": 60},
+            "tts": {"duck_while_listening": duck},
+        }
+    )
     voice = VoiceSession(config, bus)
     stt, tts = FakeStt(), FakeTts()
-    voice._mic = FakeMic(frames)  # type: ignore[assignment]
+    voice._mic = FakeMic(frames, gate_after=gate_after)  # type: ignore[assignment]
     voice._stt = stt  # type: ignore[assignment]
     voice._tts = tts  # type: ignore[assignment]
     voice._vad._strategy = EnergyVad(threshold=0.02)
@@ -234,3 +253,75 @@ async def test_disarming_mid_sentence_commits_what_was_captured() -> None:
         await voice.toggle_armed()
 
     assert stt.commits == 1
+
+
+# -- TTS ducking (ADR-0007) -------------------------------------------------- #
+
+
+async def test_ducking_holds_a_sentence_while_the_microphone_hears_speech() -> None:
+    """On speakers, speaking into an open mic is how Jarvis transcribes itself."""
+    voice, _, tts, _ = await session([tone()] * 30, duck=True)
+    async with voice:
+        await asyncio.sleep(0.05)  # let the VAD reach SPEECH
+        await voice.say("this should wait")
+        assert tts.spoken == []
+        assert voice.held == ["this should wait"]
+
+
+async def test_what_was_held_is_spoken_once_the_room_goes_quiet() -> None:
+    """Held, not dropped: an answer with sentences missing is worse than a late one."""
+    voice, _, tts, seen = await session(
+        [tone()] * 10 + [quiet()] * 20, duck=True, gate_after=10
+    )
+    async with voice:
+        await asyncio.sleep(0.05)  # the tape is paused mid-utterance
+        await voice.say("first")
+        await voice.say("second")
+        assert tts.spoken == []
+
+        voice._mic.resume.set()  # type: ignore[attr-defined]
+        await asyncio.sleep(0.3)  # the VAD commits on the trailing silence
+        assert tts.spoken == ["first", "second"]
+        # The turn is only audibly over once the held text has been said.
+        assert kinds(seen, TtsEnd)
+
+
+async def test_ducking_is_opt_out() -> None:
+    """Headphones are the documented setup; the delay should not be forced."""
+    voice, _, tts, _ = await session([tone()] * 30, duck=False)
+    async with voice:
+        await asyncio.sleep(0.05)
+        await voice.say("straight through")
+        assert tts.spoken == ["straight through"]
+
+
+async def test_a_disarmed_microphone_does_not_duck() -> None:
+    """Nothing is being uploaded, so there is no loop to break."""
+    voice, _, tts, _ = await session([tone()] * 30, duck=True)
+    async with voice:
+        await asyncio.sleep(0.05)
+        await voice.toggle_armed()
+        await voice.say("no reason to wait")
+        assert tts.spoken == ["no reason to wait"]
+
+
+async def test_disarming_releases_whatever_was_already_held() -> None:
+    """Otherwise it waits for a microphone that is not coming back."""
+    voice, _, tts, _ = await session([tone()] * 30, duck=True)
+    async with voice:
+        await asyncio.sleep(0.05)
+        await voice.say("held")
+        assert tts.spoken == []
+
+        await voice.toggle_armed()
+        assert tts.spoken == ["held"]
+
+
+async def test_muting_beats_ducking() -> None:
+    """Muted means silent, not queued for later."""
+    voice, _, tts, _ = await session([tone()] * 30, duck=True)
+    async with voice:
+        await voice.toggle_mute()
+        await asyncio.sleep(0.05)
+        await voice.say("never")
+        assert (tts.spoken, voice.held) == ([], [])
