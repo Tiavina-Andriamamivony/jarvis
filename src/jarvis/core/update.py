@@ -116,9 +116,13 @@ def _uv_plan(receipt: dict[str, object]) -> Plan:
 
     # A source checkout. `uv tool upgrade` would resolve against the index and
     # find nothing, so the update is: move the checkout, then reinstall from it.
+    # uv treats the checkout as the requirement itself -- `--from <dir> <name>`
+    # reads as two conflicting requirements -- so the extras ride on the path,
+    # as in `/path/to/checkout[voice,ui]`.
     source = Path(directory)
-    target = f"{PACKAGE}[{','.join(_extras(requirement))}]" if _extras(requirement) else PACKAGE
-    reinstall = ("uv", "tool", "install", "--reinstall", "--from", str(source), target)
+    extras = ",".join(_extras(requirement))
+    requirement_spec = f"{source}[{extras}]" if extras else str(source)
+    reinstall = ("uv", "tool", "install", "--reinstall", requirement_spec)
 
     if not (source / ".git").exists():
         return Plan(

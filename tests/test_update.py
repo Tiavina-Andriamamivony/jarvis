@@ -73,9 +73,7 @@ def test_a_git_checkout_pulls_then_reinstalls(
         "tool",
         "install",
         "--reinstall",
-        "--from",
-        str(source),
-        f"{update.PACKAGE}[voice,ui]",
+        f"{source}[voice,ui]",
     )
 
 
@@ -130,7 +128,7 @@ def test_a_source_install_without_git_only_reinstalls(data_home: Path, tmp_path:
     plan = update.detect()
 
     assert plan.commands == (
-        ("uv", "tool", "install", "--reinstall", "--from", str(source), update.PACKAGE),
+        ("uv", "tool", "install", "--reinstall", str(source)),
     )
 
 
