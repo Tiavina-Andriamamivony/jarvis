@@ -52,6 +52,17 @@ class VadConfig(_Base):
     silence_ms: int = Field(default=700, ge=200, le=5000)
     # Speech shorter than this is treated as a cough or a door, not a prompt.
     min_speech_ms: int = Field(default=250, ge=0, le=5000)
+    # Consecutive speech frames needed to start an utterance, so one frame of
+    # noise cannot open one.
+    onset_ms: int = Field(default=40, ge=0, le=1000)
+    # Speech frames tolerated inside the trailing window without resetting the
+    # silence clock, so a noise burst mid-pause does not keep a finished
+    # sentence open.
+    trailing_tolerance_ms: int = Field(default=40, ge=0, le=1000)
+    # Learn the room's ambient level while silent and treat frames below it as
+    # silence, before the VAD is even consulted. The fix for a noisy room where
+    # webrtcvad reads the hum as intermittent speech.
+    noise_floor: bool = True
 
 
 class AudioConfig(_Base):
@@ -64,6 +75,12 @@ class SttConfig(_Base):
     enabled: bool = True
     model: str = "scribe_v2_realtime"
     language: str | None = None  # None lets ElevenLabs auto-detect
+    # Stop uploading audio while the agent is speaking. On speakers the mic
+    # hears the answer and transcribes it, which both interrupts the reply and
+    # bills for the privilege. The duck is the other half of this: it holds
+    # speech while the mic hears you, this holds the mic while speech plays.
+    # Off suits a headset, where nothing loops back.
+    pause_while_speaking: bool = True
 
 
 class TtsConfig(_Base):
@@ -77,6 +94,19 @@ class TtsConfig(_Base):
     # Pause playback while the mic is armed, to stop speakers feeding the mic
     # and to avoid transcribing our own voice (ADR-0007).
     duck_while_listening: bool = True
+    # How long a held sentence may wait for silence before it is spoken anyway,
+    # even into an open microphone. Silence is how a held sentence is released,
+    # and a room that never goes quiet would otherwise swallow the whole answer.
+    # The default is short on purpose: with speakers the mic hears the agent's
+    # own voice, so a 10s hold reads as "text only" -- 1.5s keeps the answer
+    # prompt without giving up the duck. 0 disables the watchdog and restores
+    # the wait-forever behaviour.
+    duck_max_ms: int = Field(default=1_500, ge=0, le=300_000)
+    # How long a transient synthesis failure stays mute before the next sentence
+    # retries. A network blip must not silence the rest of the session; a plan,
+    # a key or a policy problem (see tts.is_terminal_failure) never retries, and
+    # 0 disables retrying altogether.
+    retry_after_ms: int = Field(default=5_000, ge=0, le=300_000)
 
 
 class ProviderConfig(_Base):

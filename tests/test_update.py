@@ -63,7 +63,7 @@ def test_a_git_checkout_pulls_then_reinstalls(
         f'{{ name = "{update.PACKAGE}", extras = ["voice", "ui"], '
         f'directory = "{source}" }}]\n',
     )
-    monkeypatch.setattr(update, "_git_dirty", lambda repo: False)
+    monkeypatch.setattr(update, "_pull_blocker", lambda repo: None)
 
     plan = update.detect()
 
@@ -73,9 +73,7 @@ def test_a_git_checkout_pulls_then_reinstalls(
         "tool",
         "install",
         "--reinstall",
-        "--from",
-        str(source),
-        f"{update.PACKAGE}[voice,ui]",
+        f"{source}[voice,ui]",
     )
 
 
@@ -89,12 +87,34 @@ def test_uncommitted_changes_are_never_pulled_over(
         data_home,
         f'[tool]\nrequirements = [{{ name = "{update.PACKAGE}", directory = "{source}" }}]\n',
     )
-    monkeypatch.setattr(update, "_git_dirty", lambda repo: True)
+    monkeypatch.setattr(update, "_pull_blocker", lambda repo: "has uncommitted changes")
 
     plan = update.detect()
 
     assert not any(command[0] == "git" for command in plan.commands)
     assert any("uncommitted" in warning for warning in plan.warnings)
+
+
+def test_a_diverged_checkout_skips_the_pull(
+    data_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local and upstream commits need a rebase or merge, which is a user call."""
+    source = tmp_path / "checkout"
+    (source / ".git").mkdir(parents=True)
+    write_receipt(
+        data_home,
+        f'[tool]\nrequirements = [{{ name = "{update.PACKAGE}", directory = "{source}" }}]\n',
+    )
+
+    def fake_git(repo: Path, *args: str) -> str | None:
+        return "1\t2" if "rev-list" in args else ""
+
+    monkeypatch.setattr(update, "_git", fake_git)
+
+    plan = update.detect()
+
+    assert not any(command[0] == "git" for command in plan.commands)
+    assert any("diverged" in warning for warning in plan.warnings)
 
 
 def test_a_source_install_without_git_only_reinstalls(data_home: Path, tmp_path: Path) -> None:
@@ -107,9 +127,7 @@ def test_a_source_install_without_git_only_reinstalls(data_home: Path, tmp_path:
 
     plan = update.detect()
 
-    assert plan.commands == (
-        ("uv", "tool", "install", "--reinstall", "--from", str(source), update.PACKAGE),
-    )
+    assert plan.commands == (("uv", "tool", "install", "--reinstall", str(source)),)
 
 
 def test_a_distro_package_is_reported_never_touched(
@@ -195,7 +213,7 @@ def test_a_failing_step_stops_the_rest(
         data_home,
         f'[tool]\nrequirements = [{{ name = "{update.PACKAGE}", directory = "{source}" }}]\n',
     )
-    monkeypatch.setattr(update, "_git_dirty", lambda repo: False)
+    monkeypatch.setattr(update, "_pull_blocker", lambda repo: None)
     ran: list[tuple[str, ...]] = []
 
     def failing(command: tuple[str, ...]) -> int:
