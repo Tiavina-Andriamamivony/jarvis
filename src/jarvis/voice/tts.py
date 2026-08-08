@@ -78,6 +78,8 @@ def is_terminal_failure(reason: str) -> bool:
 class TtsEngine(Protocol):
     """What a session needs from a speech synthesiser."""
 
+    @property
+    def speaking(self) -> bool: ...
     async def speak(self, text: str) -> None: ...
     def prewarm(self) -> None: ...
     async def stop(self) -> None: ...
@@ -185,6 +187,17 @@ class ElevenTts:
     def failure(self) -> str | None:
         """Why the last utterance produced no sound, if it did not."""
         return self._failure
+
+    @property
+    def speaking(self) -> bool:
+        """Whether audio is being played right now.
+
+        Derived from the task rather than a flag set alongside it: a flag has to
+        be cleared on every exit path, including cancellation, and the one that
+        gets missed is the one that leaves the microphone shut for good.
+        """
+        task = self._task
+        return task is not None and not task.done()
 
     def endpoint(self, voice_id: str | None = None) -> str:
         query = {"model_id": self._model, "output_format": OUTPUT_FORMAT}

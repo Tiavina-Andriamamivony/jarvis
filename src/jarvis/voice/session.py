@@ -117,9 +117,14 @@ class VoiceSession:
         """Gate each frame through the VAD, forwarding only speech."""
         async for frame in self._mic.frames():
             self._bus.publish(AudioLevel(rms=rms(frame)))
-            if not self._armed:
+            if not self._armed or self._paused_for_playback:
                 # The vu-meter still moves, so it is visibly a mute and not a
                 # dead microphone. Nothing is uploaded and no utterance can end.
+                # An utterance already under way is closed rather than frozen
+                # mid-sentence: the VAD only leaves SPEECH on frames it is no
+                # longer being given, so those words would otherwise be
+                # prepended to whatever is said after the answer.
+                await self._end_utterance()
                 continue
             speaking = self._vad.state.value != "silence"
 
@@ -158,14 +163,23 @@ class VoiceSession:
         """
         self._armed = not self._armed
         if not self._armed:
-            for event in self._vad.flush():
-                if event is not VadEvent.DISCARDED:
-                    self._bus.publish(VoiceStop())
-                await self._stt.commit()
-            # Nothing is listening now, so anything ducked has no reason to keep
-            # waiting -- and would otherwise wait until the mic came back.
-            await self._unduck()
+            await self._end_utterance()
         return self._armed
+
+    async def _end_utterance(self) -> None:
+        """Close whatever the VAD was in the middle of, if anything.
+
+        Used wherever the frames stop arriving -- disarming, or the microphone
+        being shut while the agent speaks. A no-op in SILENCE, which is what
+        makes it safe to call on every gated frame.
+        """
+        for event in self._vad.flush():
+            if event is not VadEvent.DISCARDED:
+                self._bus.publish(VoiceStop())
+            await self._stt.commit()
+        # Nothing is listening now, so anything ducked has no reason to keep
+        # waiting -- and would otherwise wait until the mic came back.
+        await self._unduck()
 
     async def _transcript_loop(self) -> None:
         """Publish partials for display, finals for sending."""
@@ -224,6 +238,22 @@ class VoiceSession:
     def held(self) -> list[str]:
         """Sentences waiting for silence, oldest first."""
         return list(self._held)
+
+    @property
+    def _paused_for_playback(self) -> bool:
+        """Whether the microphone is shut because the agent is speaking.
+
+        The mirror of the duck: that one holds speech while the mic hears you,
+        this one holds the mic while speech plays. Without it, on speakers, the
+        answer is transcribed as if it were a new prompt -- which interrupts the
+        reply and pays ElevenLabs to hear ourselves.
+
+        The cost is barge-in: a closed microphone cannot notice you cutting in,
+        so ``Ctrl+M`` becomes the way to stop a long answer. That is why this is
+        configurable rather than always on -- on a headset nothing loops back
+        and barge-in is worth more.
+        """
+        return self._config.stt.pause_while_speaking and self._tts.speaking
 
     @property
     def _ducking(self) -> bool:

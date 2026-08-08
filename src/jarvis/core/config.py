@@ -75,6 +75,12 @@ class SttConfig(_Base):
     enabled: bool = True
     model: str = "scribe_v2_realtime"
     language: str | None = None  # None lets ElevenLabs auto-detect
+    # Stop uploading audio while the agent is speaking. On speakers the mic
+    # hears the answer and transcribes it, which both interrupts the reply and
+    # bills for the privilege. The duck is the other half of this: it holds
+    # speech while the mic hears you, this holds the mic while speech plays.
+    # Off suits a headset, where nothing loops back.
+    pause_while_speaking: bool = True
 
 
 class TtsConfig(_Base):

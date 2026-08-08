@@ -102,6 +102,9 @@ class FakeTts:
         # Mirrors ElevenTts: a refusal surfaces inside the synthesis task, so it
         # is read afterwards rather than raised.
         self.failure = failure
+        # Playback is instant here unless a test says otherwise, so `speaking`
+        # is settable rather than derived from a task that never runs.
+        self.speaking = False
 
     async def speak(self, text: str) -> None:
         self.spoken.append(text)
@@ -110,6 +113,7 @@ class FakeTts:
 
     async def stop(self) -> None:
         self.stops += 1
+        self.speaking = False
 
     async def close(self) -> None: ...
 
@@ -121,6 +125,8 @@ async def session(
     duck_max_ms: int = 10_000,
     retry_after_ms: int = 5_000,
     gate_after: int | None = None,
+    pause_while_speaking: bool = True,
+    tts_speaking: bool = False,
 ) -> tuple[VoiceSession, FakeStt, FakeTts, list[Event]]:
     bus = EventBus()
     seen: list[Event] = []
@@ -139,10 +145,12 @@ async def session(
                 "duck_max_ms": duck_max_ms,
                 "retry_after_ms": retry_after_ms,
             },
+            "stt": {"pause_while_speaking": pause_while_speaking},
         }
     )
     voice = VoiceSession(config, bus)
     stt, tts = FakeStt(), FakeTts()
+    tts.speaking = tts_speaking
     voice._mic = FakeMic(frames, gate_after=gate_after)  # type: ignore[assignment]
     voice._stt = stt  # type: ignore[assignment]
     voice._tts = tts  # type: ignore[assignment]
@@ -414,3 +422,67 @@ async def test_after_a_forced_release_a_new_sentence_is_held_again() -> None:
         await voice.say("second")
         assert tts.spoken == ["first"]  # held, not spoken over the noise
         assert voice.held == ["second"]
+
+
+# -- pausing capture while the agent speaks ---------------------------------- #
+
+
+async def test_nothing_is_uploaded_while_the_agent_is_speaking() -> None:
+    """On speakers the mic hears the answer, and transcribing it costs tokens."""
+    voice, stt, tts, _ = await session([tone()] * 30)
+    async with voice:
+        tts.speaking = True
+        await asyncio.sleep(0.2)
+
+    assert stt.sent == []
+    assert stt.commits == 0
+
+
+async def test_capture_resumes_once_playback_ends() -> None:
+    """A microphone that never reopens is worse than one that hears itself."""
+    voice, stt, tts, _ = await session([tone()] * 30, gate_after=10, tts_speaking=True)
+    async with voice:
+        await asyncio.sleep(0.05)
+        assert stt.sent == []
+
+        tts.speaking = False
+        voice._mic.resume.set()  # type: ignore[attr-defined]
+        await asyncio.sleep(0.2)
+
+    assert stt.sent != []
+
+
+async def test_pausing_can_be_switched_off_for_a_headset() -> None:
+    """Nothing loops back on headphones, and barge-in is worth more there."""
+    voice, stt, tts, _ = await session([tone()] * 30, pause_while_speaking=False)
+    async with voice:
+        tts.speaking = True
+        await asyncio.sleep(0.2)
+
+    assert stt.sent != []
+
+
+async def test_the_vu_meter_still_moves_while_paused() -> None:
+    """It has to read as a mute, not as a dead microphone."""
+    voice, _, tts, seen = await session([tone()] * 20)
+    async with voice:
+        tts.speaking = True
+        await asyncio.sleep(0.2)
+
+    assert len(kinds(seen, AudioLevel)) == 20
+
+
+async def test_playback_starting_mid_sentence_does_not_strand_the_vad() -> None:
+    """A machine left in SPEECH would glue this sentence onto the next one."""
+    voice, stt, tts, _ = await session([tone()] * 30, gate_after=10)
+    async with voice:
+        await asyncio.sleep(0.05)  # the VAD is now in SPEECH
+        assert voice._vad.state.value != "silence"
+
+        tts.speaking = True
+        voice._mic.resume.set()  # type: ignore[attr-defined]
+        await asyncio.sleep(0.2)
+
+        # What was already captured is committed rather than left hanging.
+        assert stt.commits == 1
+        assert voice._vad.state.value == "silence"
