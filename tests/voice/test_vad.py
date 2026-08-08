@@ -195,6 +195,19 @@ def test_the_same_hum_triggers_without_the_floor() -> None:
     assert feed(vad, [tone(0.1)] * 60) == [VadEvent.STARTED]
 
 
+def test_a_room_louder_than_the_cap_is_still_learned() -> None:
+    """Measured at 0.28--0.40 ambient, an absolute cap left the floor at 0.0."""
+    floor = NoiseFloor(window_frames=10, margin=0.02, cap=0.10)
+    for _ in range(10):
+        floor.observe(0.30)  # the warm-up rejects all of it
+    assert floor.level == 0.0
+
+    for _ in range(10):
+        floor.observe(0.30)
+    assert floor.level == pytest.approx(0.30)
+    assert floor.blocks(0.31)
+
+
 def test_a_loud_voice_still_crosses_the_floor() -> None:
     vad = VadMachine(SETTINGS, AlwaysSpeech(), noise_floor=True)
     assert feed(vad, [tone(0.4)] * 10) == [VadEvent.STARTED]

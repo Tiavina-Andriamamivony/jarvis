@@ -87,10 +87,13 @@ class NoiseFloor:
 
     Two guards keep the estimate honest:
 
-    *Frames above a cap never enter the window.* A frame louder than plausible
-    room noise is a voice or a door, and learning it as "the room" would gate
-    out real speech. Above the cap the floor simply has no opinion, and the VAD
-    decides as if no floor existed.
+    *A cap during the warm-up.* A frame louder than plausible room noise is a
+    voice or a door, and with only a handful of frames the "quiet end" is
+    whatever happened to arrive first -- one opening sentence could become the
+    room. The cap lapses once a full window has gone by, because an absolute
+    cap that never lapses kills the estimate in precisely the loud room it
+    exists for: measured at 0.28--0.40 ambient, every frame was rejected, the
+    window stayed empty and the floor stayed 0.0 forever.
 
     *A window, not an all-time low.* A room that gets noisier is followed once
     the old quiet ages out.
@@ -112,13 +115,18 @@ class NoiseFloor:
         self._cap = cap
         self._levels: deque[float] = deque()
         self._floor = 0.0
+        self._seen = 0
 
     @property
     def level(self) -> float:
         return self._floor
 
     def observe(self, level: float) -> None:
-        if level > self._cap:
+        self._seen += 1
+        if level > self._cap and self._seen <= self._window_frames:
+            # Warm-up only. Past a full window the percentile is protection
+            # enough, and a room louder than the cap has to be learnable --
+            # otherwise the floor stays 0.0 for the whole session.
             return
         self._levels.append(level)
         if len(self._levels) > self._window_frames:
